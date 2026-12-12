@@ -390,8 +390,8 @@ public class WarehouseWidget {
     }
 
     public void refreshAfterFoldChange() {
-        if (warehouse.isFolded() && this.searchBox != null) {
-            this.searchBox.setFocused(false);
+        if (warehouse.isFolded()) {
+            dropSearchFocus();
         }
         refreshScreen();
     }
@@ -409,6 +409,13 @@ public class WarehouseWidget {
         return this.searchBox.charTyped(event);
     }
 
+    /**
+     * 搜索框是否在接收键盘输入。收到输入前应优先于任何屏幕/模组快捷键处理。
+     */
+    public boolean isSearchFocused() {
+        return this.searchBox != null && this.searchBox.isVisible() && this.searchBox.active && this.searchBox.isFocused();
+    }
+
     private void updateSearchBoxState() {
         AbstractContainerScreenAccessor screenAccessor = (AbstractContainerScreenAccessor) screen;
         int imageHeight = screenAccessor.portablestorage$getImageHeight();
@@ -424,7 +431,10 @@ public class WarehouseWidget {
     }
 
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (!shouldShow()) return false;
+        if (!shouldShow()) {
+            unfocusSearchIfNeeded(mouseX, mouseY);
+            return false;
+        }
 
         // Left click clear cross icon logic
         if (!warehouse.isFolded() && button == 0 && isMouseOverSearchClear(mouseX, mouseY)) {
@@ -445,6 +455,9 @@ public class WarehouseWidget {
                 return false;
             }
         }
+
+        // 点击搜索框以外的任何位置都应退出搜索输入状态
+        unfocusSearchIfNeeded(mouseX, mouseY);
 
         Minecraft minecraft = Minecraft.getInstance();
         Player player = minecraft.player;
@@ -745,27 +758,24 @@ public class WarehouseWidget {
         return false;
     }
 
-    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+    public boolean keyPressed(KeyEvent event) {
         if (this.searchBox != null) {
             SearchInputPolicy.KeyAction action = SearchInputPolicy.resolveKeyAction(
-                    this.searchBox.isVisible(), this.searchBox.active, this.searchBox.isFocused(), keyCode);
+                    this.searchBox.isVisible(), this.searchBox.active, this.searchBox.isFocused(), event.key());
             if (action == SearchInputPolicy.KeyAction.UNFOCUS) {
-                this.searchBox.setFocused(false);
-                if (screen != null) screen.setFocused(null);
+                dropSearchFocus();
                 CompatibilityDebug.log("search", () -> "escape unfocused warehouse search box");
                 return true;
             }
             if (action == SearchInputPolicy.KeyAction.FORWARD_AND_CONSUME) {
-                KeyEvent event = new KeyEvent(keyCode, scanCode, modifiers);
                 this.searchBox.keyPressed(event);
-                CompatibilityDebug.log("search", () -> "consumed key " + keyCode + " while warehouse search box was focused");
+                CompatibilityDebug.log("search", () -> "consumed key " + event.key() + " while warehouse search box was focused");
                 return true;
             }
         }
 
         if (shouldShow() && !warehouse.isFolded()) {
             Minecraft minecraft = Minecraft.getInstance();
-            KeyEvent event = new KeyEvent(keyCode, scanCode, modifiers);
             if (minecraft.options.keyDrop.matches(event)) {
                 Slot hSlot = ((AbstractContainerScreenAccessor) screen).portablestorage$getHoveredSlot();
                 if (hSlot != null && hSlot.container instanceof PlayerWarehouse && hSlot.hasItem()) {
@@ -876,6 +886,34 @@ public class WarehouseWidget {
         pendingSearchText = null;
         lastSearchUpdateTime = System.currentTimeMillis();
         sendSearchTextToServer("");
+    }
+
+    /**
+     * 点击搜索框之外时取消搜索框焦点，避免退出搜索状态后仍持续拦截键盘输入。
+     */
+    private void unfocusSearchIfNeeded(double mouseX, double mouseY) {
+        if (this.searchBox == null) return;
+        boolean mouseOverSearch = this.searchBox.isVisible() && this.searchBox.isMouseOver(mouseX, mouseY);
+        if (!SearchInputPolicy.shouldUnfocusOnClickOutside(
+                this.searchBox.isVisible(), this.searchBox.active, this.searchBox.isFocused(), mouseOverSearch)) {
+            return;
+        }
+        dropSearchFocus();
+        CompatibilityDebug.log("search", () -> "click outside unfocused warehouse search box");
+    }
+
+    /** 供屏幕级别的鼠标处理调用：点击搜索框外时取消焦点。 */
+    public void dropSearchFocusIfClickedOutside(double mouseX, double mouseY) {
+        unfocusSearchIfNeeded(mouseX, mouseY);
+    }
+
+    private void dropSearchFocus() {
+        if (this.searchBox != null) {
+            this.searchBox.setFocused(false);
+        }
+        if (screen != null && screen.getFocused() == this.searchBox) {
+            screen.setFocused(null);
+        }
     }
 
     private static void sendSearchTextToServer(String text) {

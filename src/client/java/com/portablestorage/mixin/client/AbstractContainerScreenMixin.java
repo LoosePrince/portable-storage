@@ -105,6 +105,11 @@ public abstract class AbstractContainerScreenMixin implements WarehouseScreen {
 
     @Inject(method = "keyPressed", at = @At("HEAD"), cancellable = true)
     private void onKeyPressed(KeyEvent event, CallbackInfoReturnable<Boolean> cir) {
+        // 搜索框聚焦时优先接收按键，避免仓库快捷键（如折叠/展开）抢走输入
+        if (warehouseWidget != null && warehouseWidget.isSearchFocused() && warehouseWidget.keyPressed(event)) {
+            cir.setReturnValue(true);
+            return;
+        }
         if (QuickToolClientState.handleNumberKey(event.key())) {
             cir.setReturnValue(true);
             return;
@@ -114,7 +119,7 @@ public abstract class AbstractContainerScreenMixin implements WarehouseScreen {
             cir.setReturnValue(true);
             return;
         }
-        if (warehouseWidget != null && warehouseWidget.keyPressed(event.key(), event.keycode(), event.modifiers())) {
+        if (warehouseWidget != null && warehouseWidget.keyPressed(event)) {
             cir.setReturnValue(true);
         }
     }
