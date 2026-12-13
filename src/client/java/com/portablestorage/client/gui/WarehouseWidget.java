@@ -8,6 +8,8 @@ import com.portablestorage.component.PlayerWarehouse;
 import com.portablestorage.config.ModConfig;
 import com.portablestorage.config.YACLConfig;
 import com.portablestorage.logic.WarehouseManager;
+import com.portablestorage.storage.key.ItemWarehouseKey;
+import com.portablestorage.storage.key.WarehouseStackKey;
 import com.portablestorage.mixin.client.AbstractContainerScreenAccessor;
 import com.portablestorage.mixin.client.ScreenAccessor;
 import com.portablestorage.network.C2SDoubleClickQuickStorePayload;
@@ -492,7 +494,11 @@ public class WarehouseWidget {
                 int col = (int) ((mouseX - baseX) / WarehouseConstants.SLOT_SIZE);
                 int row = (int) ((mouseY - baseY) / WarehouseConstants.SLOT_SIZE);
                 int visibleIndex = row * WarehouseConstants.SLOTS_PER_ROW + col;
-                int sortedIndex = visibleIndex + warehouse.getScrollOffset() * WarehouseConstants.SLOTS_PER_ROW;
+                // 窗口模式下 getSortedEntries() 返回的就是当前可见段，不能再叠加滚动偏移，
+                // 否则滚动到第二屏之后中键收藏会全部失效（下标越界）。
+                int sortedIndex = warehouse.isWindowMode()
+                        ? visibleIndex
+                        : visibleIndex + warehouse.getScrollOffset() * WarehouseConstants.SLOTS_PER_ROW;
                 if (sortedIndex >= 0 && sortedIndex < warehouse.getSortedEntries().size()) {
                     ClientPlayNetworking.send(new C2STogglePinnedPayload(visibleIndex));
                     return true;
@@ -565,22 +571,21 @@ public class WarehouseWidget {
 
             // Normal Left/Right click on Warehouse or Upgrade slot
             if ((isWarehouseSlot || isUpgradeSlot) && (button == 0 || button == 1)) {
-                ItemStack cursorStack = screen.getMenu().getCarried();
-                if (isUpgradeSlot) {
-                    com.portablestorage.handler.WarehouseMenuHandler.handleUpgradeSlotClick(
-                            screen.getMenu(), clickedSlot, button);
-                } else {
-                    if (!cursorStack.isEmpty()) {
-                        ItemStack remaining = WarehouseManager.addFluid(warehouse, cursorStack, player, "warehouse_click.main_slot");
-                        screen.getMenu().setCarried(remaining);
-                    } else {
-                        int amount = (button == 1) ? 1 : 64;
-                        ItemStack taken = WarehouseManager.removeItem(warehouse, clickedSlot.getContainerSlot(), amount, false);
-                        screen.getMenu().setCarried(taken);
+                // 按需同步下客户端只持有可见窗口，不具备“从整座仓库取出物品”的能力，
+                // 因此这里不再做本地乐观更新：一律交给服务端执行，结果随下一次窗口推送回来。
+                // 带上物品 key 是必要的 —— 窗口内容可能在请求往返期间发生变化。
+                WarehouseStackKey clickedKey = null;
+                if (!isUpgradeSlot) {
+                    ItemStack clicked = clickedSlot.getItem();
+                    if (!clicked.isEmpty()) {
+                        clickedKey = new ItemWarehouseKey(clicked);
                     }
                 }
-
-                ClientPlayNetworking.send(new C2SClickWarehouseSlotPayload(clickedSlot.getContainerSlot(), button, isUpgradeSlot));
+                ClientPlayNetworking.send(new C2SClickWarehouseSlotPayload(
+                        clickedSlot.getContainerSlot(), button, isUpgradeSlot, clickedKey));
+                lastClickTime = 0;
+                lastClickX = -1;
+                lastClickY = -1;
                 return true;
             }
         }
@@ -784,6 +789,8 @@ public class WarehouseWidget {
                         return true;
                     }
                     boolean dropFullStack = InputConstants.isKeyDown(InputConstants.KEY_LCONTROL);
+                    // 丢弃请求走“窗口内槽位”语义：服务端也是按窗口解析的，
+                    // 因此这里不需要（也不能）再叠加服务端下发的 scrollOffset。
                     ClientPlayNetworking.send(new C2SDropWarehouseItemPayload(hSlot.getContainerSlot(), dropFullStack));
                     return true;
                 }
@@ -836,7 +843,7 @@ public class WarehouseWidget {
                 + WarehouseConstants.SCROLLBAR_Y_OFFSET;
         int scrollbarHeight = warehouse.getVisibleRows() * WarehouseConstants.SLOT_SIZE
                 - WarehouseConstants.SCROLLBAR_PADDING;
-        int totalRows = (int) Math.ceil(warehouse.getSortedEntries().size() / (double) WarehouseConstants.SLOTS_PER_ROW);
+        int totalRows = (int) Math.ceil(warehouse.totalDisplayEntries() / (double) WarehouseConstants.SLOTS_PER_ROW);
         int visibleRows = warehouse.getVisibleRows();
         int maxOffset = Math.max(0, totalRows - visibleRows);
 

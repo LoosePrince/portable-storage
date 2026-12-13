@@ -3,6 +3,7 @@ package com.portablestorage.storage.world;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.UUID;
 
@@ -75,6 +76,40 @@ class PortablestorageSavedDataTest {
         assertEquals("portablestorage", PortablestorageSavedData.FILE_ID);
         assertEquals("portablestorage", PortablestorageSavedData.TYPE.id().getNamespace());
         assertEquals("portablestorage", PortablestorageSavedData.TYPE.id().getPath());
+    }
+
+    @Test
+    void unifiedStorageIsWrittenAsBinaryBlobNotAHeapTree() {
+        PortablestorageSavedData data = new PortablestorageSavedData();
+        data.getOrCreateWarehouse(UUID.randomUUID(), "Alice");
+
+        CompoundTag root = data.writeRoot(NbtOps.INSTANCE);
+        CompoundTag payload = root.getList("warehouses").orElseThrow()
+                .getCompound(0).orElseThrow().getCompound("data").orElseThrow();
+
+        // 关键契约：大列表必须存成 ByteArrayTag（逐条编码，不在内存里构建完整 NBT 树）。
+        // 若退回 ListTag，百万条目存档会在保存时 OOM。
+        assertTrue(payload.get("unified_storage") instanceof net.minecraft.nbt.ByteArrayTag,
+                "unified_storage 必须以二进制块写出");
+    }
+
+    @Test
+    void codecRoundTripsThroughRegistryOpsWrapperWithoutCopyingOrLosingData() {
+        // SavedDataStorage 实际传入的是 RegistryOps<NbtOps>（而非裸 NbtOps）。
+        // 之前的 encode 只识别裸 NbtOps，导致真实写盘路径退回到 CompoundTag.CODEC 的深拷贝并 OOM。
+        var registryOps = net.minecraft.core.RegistryAccess.EMPTY
+                .createSerializationContext(NbtOps.INSTANCE);
+
+        PortablestorageSavedData data = new PortablestorageSavedData();
+        data.getOrCreateWarehouse(UUID.fromString("00000000-0000-0000-0000-000000000401"), "Alice");
+
+        CompoundTag encoded = (CompoundTag) PortablestorageSavedData.CODEC
+                .encodeStart(registryOps, data).getOrThrow();
+
+        PortablestorageSavedData decoded = PortablestorageSavedData.CODEC
+                .decode(registryOps, encoded).getOrThrow().getFirst();
+        assertEquals("Alice", decoded.getWarehouse(UUID.fromString("00000000-0000-0000-0000-000000000401"))
+                .getOwnerName());
     }
 
     private static CompoundTag entry(String id, CompoundTag payload) {

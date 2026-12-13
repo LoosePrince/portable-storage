@@ -47,7 +47,8 @@ public abstract class AbstractContainerMenuMixin {
     /**
      * Prevents Vanilla's synchronizeSlotToRemote() from sending ClientboundContainerSetSlotPacket or 
      * incrementing stateId for UpgradeSlots or PlayerWarehouse slots.
-     * Custom warehouse/upgrade syncing is handled via Portable Storage's own packets (S2CWarehouseSnapshotPayload).
+     * Custom warehouse/upgrade syncing is handled via Portable Storage's own packets
+     * (S2CWarehouseWindowPayload for the visible window + dedicated upgrade/state payloads).
      */
     @Inject(method = "synchronizeSlotToRemote", at = @At("HEAD"), cancellable = true)
     private void onSynchronizeSlotToRemote(int slotIndex, ItemStack stack, Supplier<ItemStack> supplier, CallbackInfo ci) {

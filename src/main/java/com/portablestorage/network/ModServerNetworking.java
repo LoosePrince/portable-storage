@@ -18,6 +18,7 @@ import com.portablestorage.util.WarehouseSetting;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.NameAndId;
@@ -53,8 +54,19 @@ public class ModServerNetworking {
                 return;
             }
 
+            // 优先按客户端发来的物品 key 定位。
+            // 为什么不用槽位号：窗口内容可能在请求往返期间发生变化（共享玩家、漏斗、自动化设备），
+            // 同一个位置已经换成别的物品。按 key 定位保证“玩家点的就是服务端操作的那个”。
+            com.portablestorage.component.WarehouseEntry target =
+                    warehouse.findVisibleEntry(payload.key());
+            if (target == null && payload.key() != null) {
+                // 该物品已不在当前窗口（被取空或已被挤出）：什么都不做，避免误操作。
+                return;
+            }
+            // 没有 key（旧客户端 / 升级槽）：退回按槽位解析。
             int containerSlot = targetSlot.getContainerSlot();
-            ItemStack slotItem = warehouse.getItem(containerSlot);
+
+            ItemStack slotItem = target != null ? target.getItemStack() : warehouse.getItem(containerSlot);
             if (slotItem.is(com.portablestorage.item.ModItems.BOTTLED_EXPERIENCE)) {
                 WarehouseService.commitIfWarehouseChanged(player, warehouse, "warehouse_click.experience", () -> {
                     handleExperienceClick(warehouse, button, player);
@@ -71,7 +83,15 @@ public class ModServerNetworking {
                     player.containerMenu.setCarried(remaining);
                 } else {
                     int amount = button == 1 ? 1 : 64;
-                    ItemStack taken = WarehouseManager.removeItem(warehouse, containerSlot, amount, false);
+                    // 按 key 定位时，用该条目“当前在窗口内的槽位”执行取出：
+                    // 这个位置由服务端当场重算，客户端缓存的位置不会被直接采用。
+                    int takeSlot = target != null
+                            ? warehouse.visibleSlotOf(payload.key())
+                            : containerSlot;
+                    if (takeSlot < 0) {
+                        return null;
+                    }
+                    ItemStack taken = WarehouseManager.removeItem(warehouse, takeSlot, amount, false);
                     player.containerMenu.setCarried(taken);
                 }
                 return null;
@@ -565,23 +585,24 @@ public class ModServerNetworking {
             if (cursorStack.isEmpty()) return;
 
             boolean storedAny = WarehouseService.commitIfWarehouseChanged(player, warehouse, "double_click_quick_store", () -> {
-                boolean changed = false;
-                for (int i = 0; i < player.containerMenu.slots.size(); i++) {
-                    net.minecraft.world.inventory.Slot slot = player.containerMenu.slots.get(i);
-                    if (slot.container instanceof net.minecraft.world.entity.player.Inventory) {
-                        int containerSlot = slot.getContainerSlot();
-                        if (containerSlot >= 0 && containerSlot < 36) {
-                            ItemStack stack = slot.getItem();
-                            if (!stack.isEmpty() && net.minecraft.world.item.ItemStack.isSameItemSameComponents(cursorStack, stack)) {
-                                int beforeCount = stack.getCount();
-                                ItemStack remaining = WarehouseManager.addFluid(warehouse, stack, player);
-                                slot.set(remaining);
-                                if (remaining.getCount() < beforeCount) changed = true;
+                // 双击收集会一次扫过背包里所有同类槽位，每个槽位都写一次仓库。
+                // 用批处理把这一整轮写入合并成一次缓存失效 / 一次同步排队，
+                // 否则 36 个槽位就是 36 次通知，仓库越大越卡。
+                return WarehouseManager.runBatched(warehouse, () -> {
+                    for (int i = 0; i < player.containerMenu.slots.size(); i++) {
+                        net.minecraft.world.inventory.Slot slot = player.containerMenu.slots.get(i);
+                        if (slot.container instanceof net.minecraft.world.entity.player.Inventory) {
+                            int containerSlot = slot.getContainerSlot();
+                            if (containerSlot >= 0 && containerSlot < 36) {
+                                ItemStack stack = slot.getItem();
+                                if (!stack.isEmpty() && net.minecraft.world.item.ItemStack.isSameItemSameComponents(cursorStack, stack)) {
+                                    ItemStack remaining = WarehouseManager.addFluid(warehouse, stack, player);
+                                    slot.set(remaining);
+                                }
                             }
                         }
                     }
-                }
-                return changed;
+                });
             });
 
             if (storedAny && player.containerMenu != null) {
@@ -594,16 +615,15 @@ public class ModServerNetworking {
         context.server().execute(() -> {
             ServerPlayer player = context.player();
             PlayerWarehouse warehouse = getWarehouse(player);
-            WarehouseService.commitIfWarehouseChanged(player, warehouse, "toggle_pinned", () -> {
-                warehouse.togglePinned(payload.slotId());
-                return null;
-            });
-            int sortedIndex = payload.slotId() + warehouse.getScrollOffset() * 9;
-            var sorted = warehouse.getSortedEntries();
-            if (sortedIndex >= 0 && sortedIndex < sorted.size()) {
-                boolean pinned = sorted.get(sortedIndex).isPinned();
-                ServerPlayNetworking.send(player, new S2CWarehousePinnedUpdatePayload(sortedIndex, pinned));
+            // 先把“切换了哪个物品”问清楚，再提交：提交只负责存档 + 排同步。
+            // 直接用槽位号回传给客户端是不安全的 —— 客户端的排序结果未必与服务端一致。
+            Identifier toggledId = warehouse.togglePinned(payload.slotId());
+            if (toggledId == null) {
+                return;
             }
+            WarehouseService.commit(player, "toggle_pinned");
+            boolean pinned = warehouse.isPinnedItem(toggledId);
+            ServerPlayNetworking.send(player, new S2CWarehousePinnedUpdatePayload(toggledId, pinned));
         });
     }
 
@@ -736,7 +756,9 @@ public class ModServerNetworking {
     }
 
     public static void handleRequestWarehouseSnapshot(C2SRequestWarehouseSnapshotPayload payload, ServerPlayNetworking.Context context) {
-        context.server().execute(() -> WarehouseService.sync(context.player()));
+        // 客户端明确请求仓库数据：这通常意味着它刚进入世界或窗口状态丢失。
+        // 按需同步下“一份快照”就是“当前可见窗口”，无需下整座仓库。
+        context.server().execute(() -> WarehouseService.syncFull(context.player()));
     }
 
     public static void handleQuickToolSwap(C2SQuickToolSwapPayload payload, ServerPlayNetworking.Context context) {
@@ -846,8 +868,14 @@ public class ModServerNetworking {
         return WarehouseService.get(player);
     }
 
-    private static void syncChanges(ServerPlayer player) {
-        if (player.containerMenu != null) player.containerMenu.broadcastChanges();
-        WarehouseService.commit(player, "server_network.change");
+    /**
+     * 视图状态变化（滚动/搜索/排序/行数）后的同步。
+     *
+     * <p>这里<b>不</b>调用 {@code commit}：仓库数据并没有变，把它标脏并触发
+     * {@code broadcastChanges} 会强制重排整座仓库（百万条目下每滚一格都要排一次）。
+     * 按需同步只需要重算并推送当前窗口。
+     */
+private static void syncChanges(ServerPlayer player) {
+        com.portablestorage.storage.sync.WarehouseWindowService.requestWindow(player.getUUID());
     }
 }

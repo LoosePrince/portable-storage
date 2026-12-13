@@ -41,6 +41,8 @@ public class PortableStorage implements ModInitializer {
                 com.portablestorage.entity.ModEntities.RIFT_AVATAR,
                 com.portablestorage.entity.RiftAvatarEntity.createAttributes());
         ModItems.registerModItems();
+        com.portablestorage.item.WarehouseDebugItems.register();
+        com.portablestorage.item.ModCreativeTab.register();
 
         // Register Upgrades
         com.portablestorage.upgrade.UpgradeRegistry.register(new TrashCanUpgrade());
@@ -130,7 +132,9 @@ public class PortableStorage implements ModInitializer {
                     && server.getPlayerList().isOp(new NameAndId(player.getGameProfile()));
             sender.sendPacket(new com.portablestorage.network.S2CConfigPermissionResultPayload(canEdit));
 
-            server.execute(() -> com.portablestorage.storage.service.WarehouseService.sync(player));
+            // 玩家刚进世界：推送一次可见窗口。
+            // 之后只在滚动/搜索/内容变化时重发窗口，仓库规模不影响同步成本。
+            com.portablestorage.storage.service.WarehouseService.syncFull(server, player.getUUID());
         });
 
         // Server Tick Event - Ignore Fake Players
@@ -158,12 +162,20 @@ public class PortableStorage implements ModInitializer {
             }
 
             PortableStorageCommand.tickDropTasks(server);
+            // 同 tick 内的多次 commit 合并成一次发送，并保证发送的是本 tick 的最终状态。
+            com.portablestorage.storage.service.WarehouseService.flushSync(server);
+            // 手持调试仪表的玩家：按秒推送统计（无手持者时几乎零成本）。
+            com.portablestorage.storage.sync.WarehouseSyncDebugReporter.tick(server);
+            // 海量调试数据的分批写入：受每 tick 时间预算限制，不阻塞主线程。
+            com.portablestorage.storage.sync.StressWriteTask.tick(server);
         });
 
         // Disconnect Event - Ignore Fake Players
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             var player = handler.getPlayer();
             if (player != null) {
+                // 先清理同步游标，避免同一 UUID 重连时沿用上一次会话的版本号。
+                com.portablestorage.storage.sync.WarehouseWindowService.onPlayerDisconnect(player.getUUID());
                 if (FakePlayerUtils.isFakePlayer(player)) {
                     CompatibilityDebug.log("lifecycle", () -> "skipped fake player disconnect handling: " + player.getClass().getName());
                     return;

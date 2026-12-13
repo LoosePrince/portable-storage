@@ -24,6 +24,25 @@ public final class ItemWarehouseKey implements WarehouseStackKey {
         return template.copyWithCount(1);
     }
 
+    /**
+     * 物品类型本身（不含组件与数量）。
+     *
+     * <p>存档写盘与收藏判断只需要物品 ID，用它可以避免为百万条目逐个调用
+     * {@link #toStack()} 复制 ItemStack。
+     */
+    public net.minecraft.world.item.Item item() {
+        return template.getItem();
+    }
+
+    /**
+     * 显示名称（不复制 ItemStack）。
+     *
+     * <p>按名称排序时要用；{@code template} 是构造时复制的私有副本，只读访问安全。
+     */
+    public net.minecraft.network.chat.Component displayName() {
+        return template.getHoverName();
+    }
+
     public boolean matches(ItemStack stack) {
         return ItemStack.isSameItemSameComponents(this.template, stack);
     }

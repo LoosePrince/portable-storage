@@ -147,12 +147,28 @@ public class WarehouseManager {
             return;
 
         List<PlayerWarehouse> group = warehouse.getSharedGroupWarehouses();
-        // 优先存入当前仓库，然后是组内其他仓库
+        // 优先存入当前仓库，然后是组内其他仓库。
+        // 逐个成员按原语义处理（共享组内优先存自己），通知由外层 commit 统一合并。
         for (PlayerWarehouse pw : group) {
             addItemToSingleWarehouse(pw, stack, source);
             if (stack.isEmpty())
                 break;
         }
+    }
+
+    /**
+     * 把一次完整的存取操作包成“一次提交”。
+     *
+     * <p>例如 shift+点击让背包里的一整组物品进入仓库：内部会对每个成员、每个 key 分别写入，
+     * 不加批处理就会产生多次缓存失效与多次同步排队，仓库越大越慢。
+     *
+     * @return 本次操作是否真的改变了仓库数据。{@code false} 时调用方不必再标脏或提交
+     */
+    public static boolean runBatched(PlayerWarehouse warehouse, Runnable action) {
+        if (warehouse == null || action == null) {
+            return false;
+        }
+        return warehouse.batchChanges(action);
     }
 
     private static void addItemToSingleWarehouse(PlayerWarehouse warehouse, ItemStack stack, String source) {
@@ -219,7 +235,7 @@ public class WarehouseManager {
         }
 
         if (changed) {
-            warehouse.rebuildLegacyStorageViewFromUnified();
+            // 视图是惰性的：这里不再强制重建整条目列表，下一次读取时才会按需重建。
             warehouse.markDirty();
         }
     }
@@ -386,7 +402,6 @@ public class WarehouseManager {
         StorageWriteAudit.record("warehouse_manager.remove_item", "attempt");
         long removed = warehouse.extractItemFromUnified(template, amount, false);
         if (removed > 0) {
-            warehouse.rebuildLegacyStorageViewFromUnified();
             warehouse.markDirty();
             StorageWriteAudit.record("warehouse_manager.remove_item", "success");
         }
@@ -422,7 +437,6 @@ public class WarehouseManager {
                     continue;
                 }
                 totalTaken += (int) extracted;
-                pw.rebuildLegacyStorageViewFromUnified();
                 pw.markDirty();
             }
         }
@@ -466,7 +480,6 @@ public class WarehouseManager {
                     continue;
                 }
                 totalTaken += (int) extracted;
-                pw.rebuildLegacyStorageViewFromUnified();
                 pw.markDirty();
 
                 if (result.isEmpty()) {

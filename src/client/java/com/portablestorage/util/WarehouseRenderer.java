@@ -458,7 +458,7 @@ public class WarehouseRenderer {
                 if (scrollbarHeight > 0) {
                         graphics.fill(scrollbarX, scrollbarY, scrollbarX + WarehouseConstants.SCROLLBAR_WIDTH,
                                         scrollbarY + scrollbarHeight, WarehouseConstants.SCROLLBAR_BG_COLOR);
-                        int totalRows = (int) Math.ceil(warehouse.getSortedEntries().size() / 9.0);
+                        int totalRows = (int) Math.ceil(warehouse.totalDisplayEntries() / 9.0);
                         int thumbHeight = (totalRows <= rows) ? scrollbarHeight
                                         : Math.max(10, (int) (scrollbarHeight * ((float) rows / totalRows)));
                         int maxOffset = Math.max(0, totalRows - rows);
@@ -495,10 +495,17 @@ public class WarehouseRenderer {
                 int startX = leftPos + WarehouseConstants.getSlotLogicX();
                 int startY = topPos + WarehouseConstants.getSlotLogicY(warehouse.getVisibleRows(), imageHeight);
 
-                for (int i = 0; i < warehouse.getVisibleRows() * 9; i++) {
-                        long count = warehouse.getRealCount(i);
+                // 一次性取整帧所需的全部数量：避免每个槽位单独走排序缓存与实时聚合查询。
+                long[] counts = warehouse.visibleSlotCounts();
+                boolean frozen = warehouse.isFrozen();
+
+                for (int i = 0; i < counts.length; i++) {
+                        long count = counts[i];
+                        if (count == Long.MIN_VALUE) {
+                                continue; // 空槽位
+                        }
                         // 静态锁定模式下，槽位有物品但数量为 0 时显示灰色 0
-                        boolean shouldShowZero = count == 0 && warehouse.isFrozen() && !warehouse.getItem(i).isEmpty();
+                        boolean shouldShowZero = count == 0 && frozen;
 
                         if (count > 1 || shouldShowZero) {
                                 String countStr = WarehouseUtils.formatCount(count);
@@ -630,7 +637,8 @@ public class WarehouseRenderer {
 
                 List<com.portablestorage.component.WarehouseEntry> sorted = warehouse.getSortedEntries();
                 int visibleSlots = warehouse.getVisibleRows() * 9;
-                int scrollOffset = warehouse.getScrollOffset() * 9;
+                // 窗口模式下 sorted 已经是从当前滚动位置切好的一窗数据，不能再加偏移。
+                int scrollOffset = warehouse.isWindowMode() ? 0 : warehouse.getScrollOffset() * 9;
 
                 for (int i = 0; i < visibleSlots; i++) {
                         int actualIndex = i + scrollOffset;

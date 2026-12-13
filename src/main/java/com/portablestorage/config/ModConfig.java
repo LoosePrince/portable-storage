@@ -31,6 +31,15 @@ public class ModConfig {
     public static boolean autoFoldOnClose = false;
     /** 仓库显示位置 */
     public static StoragePosition storagePosition = StoragePosition.BOTTOM;
+    /**
+     * 调试仪表 HUD 是否使用中文。
+     *
+     * <p>默认跟随游戏语言；手动切换后以这里为准（右键仪表切换）。
+     * 放在客户端配置里而不是物品上，是为了“切一次就记住”，不必每次都重新点。
+     */
+    public static boolean debugHudChinese = false;
+    /** 是否已经由玩家手动切换过调试 HUD 语言（true 时不再跟随游戏语言）。 */
+    public static boolean debugHudLanguageOverridden = false;
 
     // ========== 客户端仓库偏好（默认值，进入世界后同步到玩家仓库） ==========
     /** 仓库排序模式 (0: 数量, 1: 名称, 2: ID, 3: 更新时间) */
@@ -146,6 +155,8 @@ public class ModConfig {
         } catch (IllegalArgumentException e) {
             storagePosition = StoragePosition.BOTTOM;
         }
+        debugHudChinese = config.getOrElse("client.debugHudChinese", false);
+        debugHudLanguageOverridden = config.getOrElse("client.debugHudLanguageOverridden", false);
         warehouseSortMode = ((Number) config.getOrElse("client.warehouseSortMode", 0)).intValue();
         warehouseAscending = config.getOrElse("client.warehouseAscending", false);
         warehouseQuickInteraction = config.getOrElse("client.warehouseQuickInteraction", true);
@@ -197,6 +208,8 @@ public class ModConfig {
         config.set("client.removeExperimentalWarning", removeExperimentalWarning);
         config.set("client.autoFoldOnClose", autoFoldOnClose);
         config.set("client.storagePosition", storagePosition.name());
+        config.set("client.debugHudChinese", debugHudChinese);
+        config.set("client.debugHudLanguageOverridden", debugHudLanguageOverridden);
         config.set("client.warehouseSortMode", warehouseSortMode);
         config.set("client.warehouseAscending", warehouseAscending);
         config.set("client.warehouseQuickInteraction", warehouseQuickInteraction);

@@ -1,10 +1,12 @@
 package com.portablestorage.network;
 
 import com.portablestorage.client.gui.ClientScreens;
+import com.portablestorage.client.gui.WarehouseMeterHud;
 import com.portablestorage.config.ModConfig;
 import com.portablestorage.storage.sync.ClientWarehouseState;
 
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+
 
 /**
  * 客户端网络处理器
@@ -75,29 +77,26 @@ public class ModClientNetworking {
             });
         });
 
-        ClientPlayNetworking.registerGlobalReceiver(S2CWarehouseSnapshotPayload.TYPE, (payload, context) -> {
-            context.client().execute(() -> ClientWarehouseState.apply(payload.snapshot()));
+        ClientPlayNetworking.registerGlobalReceiver(S2CWarehouseWindowPayload.TYPE, (payload, context) -> {
+            context.client().execute(() -> ClientWarehouseState.acceptWindow(payload));
+        });
+
+        ClientPlayNetworking.registerGlobalReceiver(S2CDebugStatsPayload.TYPE, (payload, context) -> {
+            context.client().execute(() -> WarehouseMeterHud.acceptServerStats(payload));
         });
 
         ClientPlayNetworking.registerGlobalReceiver(S2CWarehousePinnedUpdatePayload.TYPE, (payload, context) -> {
             context.client().execute(() -> {
                 var client = context.client();
-                if (client.player == null)
+                if (client.player == null) {
                     return;
+                }
                 var warehouse = ClientWarehouseState.current();
                 if (warehouse == null) {
                     return;
                 }
-                var sorted = warehouse.getSortedEntries();
-                if (payload.sortedIndex() >= 0 && payload.sortedIndex() < sorted.size()) {
-                    var item = sorted.get(payload.sortedIndex()).getItemStack().getItem();
-                    for (var e : warehouse.getStorageList()) {
-                        if (e.getItemStack().getItem() == item) {
-                            e.setPinned(payload.pinned());
-                        }
-                    }
-                    warehouse.invalidateAllCaches();
-                }
+                // 按物品 ID 打标记，不依赖本地排序结果，因此不会因为两端顺序不同而标错物品。
+                warehouse.setPinnedItemFromSync(payload.itemId(), payload.pinned());
             });
         });
     }

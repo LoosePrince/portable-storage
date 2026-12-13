@@ -31,5 +31,7 @@ public class GuiMixin {
         int mouseY = (int) this.minecraft.mouseHandler.getScaledYPos(this.minecraft.getWindow());
         GuiGraphicsExtractor graphics = new GuiGraphicsExtractor(this.minecraft, this.guiRenderState, mouseX, mouseY);
         QuickToolClientState.render(graphics, this.minecraft);
+        // 手持调试仪表时叠加显示仓库/同步统计；未手持时直接返回，正常游戏无额外开销。
+        com.portablestorage.client.gui.WarehouseMeterHud.render(graphics, this.minecraft);
     }
 }

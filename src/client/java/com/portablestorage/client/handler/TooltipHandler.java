@@ -45,7 +45,10 @@ public class TooltipHandler {
                 long realCount = hoveredWarehouse.getRealCount(slotIndex);
 
                 List<WarehouseEntry> entries = hoveredWarehouse.getSortedEntries();
-                int actualIndex = slotIndex + (hoveredWarehouse.getScrollOffset() * 9);
+                // 窗口模式下 entries 本身就是当前可见段，不能再叠加滚动偏移（否则第二屏起提示全错位）。
+                int actualIndex = hoveredWarehouse.isWindowMode()
+                        ? slotIndex
+                        : slotIndex + (hoveredWarehouse.getScrollOffset() * 9);
 
                 if (actualIndex >= 0 && actualIndex < entries.size()) {
                     WarehouseEntry entry = entries.get(actualIndex);
