@@ -8,11 +8,9 @@ on:
       - 26.4
     paths-ignore:
       - '**/*.md'
-      - '.github/workflows/**'
   pull_request:
     paths-ignore:
       - '**/*.md'
-      - '.github/workflows/**'
 
 jobs:
   build:
@@ -141,7 +139,10 @@ jobs:
           loaders: fabric
           environment: 'client | server'
           curseforge-environment: 'client | server'
-          game-versions: 26.4, 26.4.1
+          # mc-publish 的列表输入按换行拆分，不能使用逗号分隔。
+          game-versions: |
+            26.4
+            26.4.1
           java: 25
           dependencies: |
             dev.isxander.yacl3(optional){modrinth:yacl}{curseforge:yacl}
