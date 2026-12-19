@@ -1,0 +1,6 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "portablestorage:item/debug_stress_generator"
+  }
+}

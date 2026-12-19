@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "portablestorage_gametest",
+  "name": "Portable Storage integration tests",
+  "version": "1.0.0",
+  "environment": "server",
+  "entrypoints": {
+    "fabric-gametest": ["com.portablestorage.test.WarehouseGameTest", "com.portablestorage.testing.TrialFixtureGameTest"]
+  }
+}

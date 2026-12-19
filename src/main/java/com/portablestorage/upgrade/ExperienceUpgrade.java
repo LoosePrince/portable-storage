@@ -128,19 +128,19 @@ public class ExperienceUpgrade extends UpgradeType {
     }
 
     public static void syncExperience(ServerPlayer player, PlayerWarehouse warehouse, int targetLevel) {
+        if (!warehouse.writable()) return;
         long currentTotalXp = getTotalExperience(player);
         long targetTotalXp = getExperienceForLevel(targetLevel);
 
         if (currentTotalXp > targetTotalXp) {
             // 存入多余的
-            long toStore = currentTotalXp - targetTotalXp;
-            warehouse.addExperience(toStore);
+            long toStore = Math.min(Integer.MAX_VALUE, Math.min(currentTotalXp - targetTotalXp, Long.MAX_VALUE - warehouse.getExperience()));
+            if (toStore <= 0 || !warehouse.addExperience(toStore)) return;
             addExperience(player, (int) -toStore);
         } else if (currentTotalXp < targetTotalXp) {
             // 取出缺少的
-            long toTake = Math.min(targetTotalXp - currentTotalXp, warehouse.getExperience());
-            if (toTake > 0) {
-                warehouse.addExperience(-toTake);
+            long toTake = Math.min(Integer.MAX_VALUE, Math.min(targetTotalXp - currentTotalXp, warehouse.getExperience()));
+            if (toTake > 0 && warehouse.addExperience(-toTake)) {
                 addExperience(player, (int) toTake);
             }
         }

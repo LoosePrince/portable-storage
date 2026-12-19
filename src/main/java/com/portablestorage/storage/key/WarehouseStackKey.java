@@ -28,7 +28,7 @@ public interface WarehouseStackKey {
         String type = tag.getString("type").orElse("");
         return switch (type) {
             case TYPE_ITEM -> ItemWarehouseKey.fromNbt(tag, ops);
-            case TYPE_FLUID -> FluidWarehouseKey.fromNbt(tag);
+            case TYPE_FLUID -> FluidWarehouseKey.fromNbt(tag, ops);
             case TYPE_TOOL -> ToolWarehouseKey.fromNbt(tag, ops);
             default -> throw new IllegalArgumentException("Unknown warehouse key type: " + type);
         };

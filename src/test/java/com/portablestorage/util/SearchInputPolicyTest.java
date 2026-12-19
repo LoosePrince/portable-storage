@@ -22,6 +22,15 @@ class SearchInputPolicyTest {
     }
 
     @Test
+    void escapeUsesGlfwCodeInsteadOfNewerSdlScancode() {
+        assertEquals(256, SearchInputPolicy.ESCAPE_KEY);
+        assertEquals(SearchInputPolicy.KeyAction.UNFOCUS,
+                SearchInputPolicy.resolveKeyAction(true, true, true, 256));
+        assertEquals(SearchInputPolicy.KeyAction.FORWARD_AND_CONSUME,
+                SearchInputPolicy.resolveKeyAction(true, true, true, 41));
+    }
+
+    @Test
     void inactiveOrUnfocusedSearchDoesNotConsumeKeys() {
         assertEquals(SearchInputPolicy.KeyAction.IGNORE,
                 SearchInputPolicy.resolveKeyAction(false, true, true, 69));
@@ -37,5 +46,14 @@ class SearchInputPolicyTest {
         assertFalse(SearchInputPolicy.shouldClearAndFocus(true, true, true, 0));
         assertFalse(SearchInputPolicy.shouldClearAndFocus(true, true, false, 1));
         assertFalse(SearchInputPolicy.shouldClearAndFocus(false, true, true, 1));
+    }
+
+    @Test
+    void clickingOutsideFocusedSearchUnfocusesIt() {
+        assertTrue(SearchInputPolicy.shouldUnfocusOnClickOutside(true, true, true, false));
+        assertFalse(SearchInputPolicy.shouldUnfocusOnClickOutside(true, true, true, true));
+        assertFalse(SearchInputPolicy.shouldUnfocusOnClickOutside(true, true, false, false));
+        assertFalse(SearchInputPolicy.shouldUnfocusOnClickOutside(true, false, true, false));
+        assertFalse(SearchInputPolicy.shouldUnfocusOnClickOutside(false, true, true, false));
     }
 }

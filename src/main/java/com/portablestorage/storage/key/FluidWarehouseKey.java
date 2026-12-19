@@ -28,35 +28,40 @@ public final class FluidWarehouseKey implements WarehouseStackKey {
 
     @Override
     public CompoundTag toNbt(HolderLookup.Provider registries) {
+        return toNbt(registries.createSerializationContext(NbtOps.INSTANCE));
+    }
+
+    @Override
+    public CompoundTag toNbt(com.mojang.serialization.DynamicOps<net.minecraft.nbt.Tag> ops) {
         CompoundTag tag = new CompoundTag();
         tag.putString("type", TYPE_FLUID);
         tag.putString("fluid", BuiltInRegistries.FLUID.getKey(variant.getFluid()).toString());
         if (!variant.getComponents().isEmpty()) {
             tag.put("components", net.minecraft.core.component.DataComponentMap.CODEC
-                    .encodeStart(NbtOps.INSTANCE, variant.getComponents())
-                    .result()
-                    .orElse(new CompoundTag()));
+                    .encodeStart(ops, variant.getComponents()).getOrThrow());
         }
         return tag;
     }
 
     public static FluidWarehouseKey fromNbt(CompoundTag tag) {
+        return fromNbt(tag, NbtOps.INSTANCE);
+    }
+
+    public static FluidWarehouseKey fromNbt(CompoundTag tag, com.mojang.serialization.DynamicOps<net.minecraft.nbt.Tag> ops) {
         String fluidId = tag.getString("fluid").orElse("");
         Identifier id = Identifier.tryParse(fluidId);
         if (id == null) {
             throw new IllegalArgumentException("Invalid fluid id: " + fluidId);
         }
         Fluid fluid = BuiltInRegistries.FLUID.getValue(id);
-        if (fluid == null) {
+        if (fluid == null || fluid == net.minecraft.world.level.material.Fluids.EMPTY) {
             throw new IllegalArgumentException("Unknown fluid id: " + fluidId);
         }
 
         net.minecraft.core.component.DataComponentPatch patch = net.minecraft.core.component.DataComponentPatch.EMPTY;
         if (tag.contains("components")) {
             patch = net.minecraft.core.component.DataComponentPatch.CODEC
-                    .parse(NbtOps.INSTANCE, tag.get("components"))
-                    .result()
-                    .orElse(net.minecraft.core.component.DataComponentPatch.EMPTY);
+                    .parse(ops, tag.get("components")).getOrThrow();
         }
         return new FluidWarehouseKey(FluidVariant.of(fluid, patch));
     }

@@ -1,0 +1,5 @@
+rootProject.name = 'portable-warehouse'
+['core', 'query', 'mvstore', 'engine', 'tools'].each { module ->
+    include ":warehouse-${module}"
+    project(":warehouse-${module}").projectDir = file(module)
+}

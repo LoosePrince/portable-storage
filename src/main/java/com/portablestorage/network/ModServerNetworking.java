@@ -18,6 +18,7 @@ import com.portablestorage.util.WarehouseSetting;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.NameAndId;
@@ -35,6 +36,7 @@ public class ModServerNetworking {
         context.server().execute(() -> {
             ServerPlayer player = context.player();
             PlayerWarehouse warehouse = getWarehouse(player);
+            if (!authorize(player, warehouse, payload.generation())) return;
             if (!canAccessWarehouseFromMenu(player, warehouse) || (payload.button() != 0 && payload.button() != 1)) {
                 return;
             }
@@ -64,23 +66,25 @@ public class ModServerNetworking {
             }
 
             ItemStack cursorStack = player.containerMenu.getCarried();
-            WarehouseService.commitIfWarehouseChanged(player, warehouse, "warehouse_click.main_slot", () -> {
-                if (!cursorStack.isEmpty()) {
-                    ItemStack remaining = WarehouseManager.addFluid(warehouse, cursorStack, player,
-                            "warehouse_click.main_slot");
-                    player.containerMenu.setCarried(remaining);
-                } else {
-                    int amount = button == 1 ? 1 : 64;
-                    ItemStack taken = WarehouseManager.removeItem(warehouse, containerSlot, amount, false);
-                    player.containerMenu.setCarried(taken);
-                }
-                return null;
-            });
+            ItemStack template = cursorStack.isEmpty() ? slotItem : WarehouseManager.depositTemplate(warehouse,cursorStack);
+            withBalance(player, warehouse, payload.generation(), targetSlot, template, false, () ->
+                    WarehouseService.commitIfWarehouseChanged(player, warehouse, "warehouse_click.main_slot", () -> {
+                        if (!cursorStack.isEmpty()) {
+                            ItemStack remaining = WarehouseManager.addFluid(warehouse, cursorStack, player,
+                                    "warehouse_click.main_slot");
+                            player.containerMenu.setCarried(remaining);
+                        } else {
+                            int amount = button == 1 ? 1 : 64;
+                            ItemStack taken = WarehouseManager.removeItem(warehouse, containerSlot, amount, false);
+                            player.containerMenu.setCarried(taken);
+                        }
+                        return null;
+                    }));
         });
     }
 
     private static void handleExperienceClick(PlayerWarehouse warehouse, int button, ServerPlayer player) {
-        if (player.level().isClientSide()) return;
+        if (player.level().isClientSide() || !warehouse.writable()) return;
 
         ItemStack upgradeStack = warehouse.getUpgrade(ExperienceUpgrade.ID);
         if (upgradeStack.isEmpty()) return;
@@ -108,8 +112,8 @@ public class ModServerNetworking {
                 long currentProgressXp = Math.round(player.experienceProgress * player.getXpNeededForNextLevel());
                 totalToStore += currentProgressXp;
 
-                if (totalToStore > 0) {
-                    warehouse.addExperience(totalToStore);
+                totalToStore = Math.min(Integer.MAX_VALUE, Math.min(totalToStore, Long.MAX_VALUE - warehouse.getExperience()));
+                if (totalToStore > 0 && warehouse.addExperience(totalToStore)) {
                     ExperienceUpgrade.addExperience(player, (int) -totalToStore);
                 }
             } else if (button == 0) { // Left Click: Withdraw
@@ -120,18 +124,17 @@ public class ModServerNetworking {
                             - ExperienceUpgrade.getExperienceForLevel(lvl));
                 }
 
-                long canTake = Math.min(totalToTake, warehouse.getExperience());
-                if (canTake > 0) {
-                    warehouse.addExperience(-canTake);
+                long canTake = Math.min(Integer.MAX_VALUE, Math.min(totalToTake, warehouse.getExperience()));
+                if (canTake > 0 && warehouse.addExperience(-canTake)) {
                     ExperienceUpgrade.addExperience(player, (int) canTake);
                 }
             }
         } else if (cursorStack.is(Items.GLASS_BOTTLE) && button == 1) {
-            int canConvert = (int) (warehouse.getExperience() / 11);
+            int canConvert = (int) Math.min(Integer.MAX_VALUE, warehouse.getExperience() / 11);
             int toConvert = Math.min(cursorStack.getCount(), canConvert);
 
             if (toConvert > 0) {
-                warehouse.addExperience(-(long) toConvert * 11);
+                if (!warehouse.addExperience(-(long) toConvert * 11)) return;
                 ItemStack bottles = new ItemStack(Items.EXPERIENCE_BOTTLE, toConvert);
                 cursorStack.shrink(toConvert);
                 if (!player.getInventory().add(bottles)) {
@@ -149,6 +152,7 @@ public class ModServerNetworking {
         context.server().execute(() -> {
             ServerPlayer player = context.player();
             PlayerWarehouse warehouse = getWarehouse(player);
+            if (!authorize(player, warehouse, payload.generation())) return;
             if (!canAccessWarehouseFromMenu(player, warehouse)
                     || !warehouse.isQuickInteraction()
                     || warehouse.isFolded()) {
@@ -173,10 +177,11 @@ public class ModServerNetworking {
                     return;
                 }
                 int containerSlot = targetSlot.getContainerSlot();
-                WarehouseService.commitIfWarehouseChanged(player, warehouse, "quick_transfer.from_warehouse", () -> {
-                    WarehouseManager.tryTransferToInventory(warehouse, containerSlot, player);
-                    return null;
-                });
+                withBalance(player, warehouse, payload.generation(), targetSlot, targetSlot.getItem(), true, () ->
+                        WarehouseService.commitIfWarehouseChanged(player, warehouse, "quick_transfer.from_warehouse", () -> {
+                            WarehouseManager.tryTransferToInventory(warehouse, containerSlot, player);
+                            return null;
+                        }));
                 return;
             }
 
@@ -184,11 +189,14 @@ public class ModServerNetworking {
             if (inventorySlot == null || !inventorySlot.hasItem()) {
                 return;
             }
-            WarehouseService.commitIfWarehouseChanged(player, warehouse, "quick_transfer.to_warehouse", () -> {
-                ItemStack remaining = WarehouseManager.addFluid(warehouse, inventorySlot.getItem(), player);
-                inventorySlot.set(remaining);
-                return null;
-            });
+            if (inventorySlot.container != player.getInventory() || !inventorySlot.mayPickup(player)) return;
+            var template = WarehouseManager.depositTemplate(warehouse,inventorySlot.getItem());
+            withBalance(player, warehouse, payload.generation(), inventorySlot, template, true, () ->
+                    WarehouseService.commitIfWarehouseChanged(player, warehouse, "quick_transfer.to_warehouse", () -> {
+                        ItemStack remaining = WarehouseManager.addFluid(warehouse, inventorySlot.getItem(), player);
+                        inventorySlot.set(remaining);
+                        return null;
+                    }));
         });
     }
 
@@ -196,9 +204,11 @@ public class ModServerNetworking {
         context.server().execute(() -> {
             ServerPlayer player = context.player();
             PlayerWarehouse warehouse = getWarehouse(player);
+            if (!authorize(player, warehouse, payload.generation())) return;
             if (!warehouse.isEnabled()) return;
 
             int containerSlot = payload.slotId();
+            if (findWarehouseMenuSlot(player.containerMenu, containerSlot, false) == null) return;
             ItemStack stackInSlot = warehouse.getItem(containerSlot);
             if (!stackInSlot.isEmpty()) {
                 if (WarehouseManager.isVirtualFluid(stackInSlot.getItem())) return;
@@ -255,7 +265,7 @@ public class ModServerNetworking {
     }
 
     private static boolean applySearchText(PlayerWarehouse warehouse, String text) {
-        String normalized = text.toLowerCase();
+        String normalized = text.strip().toLowerCase(java.util.Locale.ROOT);
         if (warehouse.getSearchText().equals(normalized)) return false;
         warehouse.setSearchText(text);
         return true;
@@ -276,7 +286,10 @@ public class ModServerNetworking {
     }
 
     private static boolean applySetting(PlayerWarehouse warehouse, int settingId, int value) {
-        WarehouseSetting setting = WarehouseSetting.values()[settingId];
+        WarehouseSetting[] settings = WarehouseSetting.values();
+        if (settingId < 0 || settingId >= settings.length) return false;
+        WarehouseSetting setting = settings[settingId];
+        if (value < 0 || value > (setting == WarehouseSetting.SORT_MODE ? 3 : 1)) return false;
         switch (setting) {
             case FOLD -> {
                 boolean before = warehouse.isFolded();
@@ -456,9 +469,22 @@ public class ModServerNetworking {
             java.util.Map<Slot, ItemStack> slotSnapshot = new LinkedHashMap<>();
             for (Slot s : targetSlots) slotSnapshot.put(s, s.getItem().copy());
 
-            boolean changed;
-            try {
-                changed = WarehouseService.transaction(player, warehouse, "craft_refill", tx -> {
+            var group = warehouse.getSharedGroupWarehouses();
+            var cursor = handler.getCarried();
+            var carried = cursor.copy();
+            var key = new com.portablestorage.storage.key.ItemWarehouseKey(template);
+            warehouse.ledger().world().whenPrepared(player.getUUID(), () -> {
+                if (handler != player.containerMenu || !handler.stillValid(player) || !player.isAlive()
+                        || !warehouse.writable() || !warehouse.isEnabled() || !warehouse.isCraftRefill()
+                        || group != warehouse.getSharedGroupWarehouses() || !unchanged(handler.getCarried(), cursor, carried)) return false;
+                for (var entry : slotSnapshot.entrySet()) {
+                    var slot = entry.getKey();
+                    if (!slot.isActive() || !slot.mayPlace(template) || !sameStack(slot.getItem(), entry.getValue())) return false;
+                }
+                return true;
+            }, () -> balancesReady(group, key), () -> {
+                WarehouseService.transaction(player, warehouse, "craft_refill", tx -> {
+                    tx.onRollback(() -> slotSnapshot.forEach((slot, stack) -> slot.set(stack.copy())));
                     ItemStack taken = WarehouseManager.takeMatching(warehouse, template, requestedTotalNeed, true);
                     if (taken.isEmpty()) return false;
 
@@ -493,16 +519,9 @@ public class ModServerNetworking {
 
                     if (!appliedAny) return false;
                     tx.commit();
-                    handler.broadcastChanges();
                     return true;
                 });
-            } catch (RuntimeException | Error throwable) {
-                for (Map.Entry<Slot, ItemStack> entry : slotSnapshot.entrySet()) entry.getKey().set(entry.getValue().copy());
-                throw throwable;
-            }
-            if (!changed) {
-                for (Map.Entry<Slot, ItemStack> entry : slotSnapshot.entrySet()) entry.getKey().set(entry.getValue().copy());
-            }
+            });
         });
     }
 
@@ -549,6 +568,7 @@ public class ModServerNetworking {
         context.server().execute(() -> {
             ServerPlayer player = context.player();
             PlayerWarehouse warehouse = getWarehouse(player);
+            if (!authorize(player, warehouse, payload.generation())) return;
 
             // 与 handleQuickTransfer 等快速存取入口保持一致的校验：
             // 1) 仓库必须在当前界面中渲染（背包/模组界面始终可见；普通容器界面需要工作台升级）；
@@ -565,23 +585,24 @@ public class ModServerNetworking {
             if (cursorStack.isEmpty()) return;
 
             boolean storedAny = WarehouseService.commitIfWarehouseChanged(player, warehouse, "double_click_quick_store", () -> {
-                boolean changed = false;
-                for (int i = 0; i < player.containerMenu.slots.size(); i++) {
-                    net.minecraft.world.inventory.Slot slot = player.containerMenu.slots.get(i);
-                    if (slot.container instanceof net.minecraft.world.entity.player.Inventory) {
-                        int containerSlot = slot.getContainerSlot();
-                        if (containerSlot >= 0 && containerSlot < 36) {
-                            ItemStack stack = slot.getItem();
-                            if (!stack.isEmpty() && net.minecraft.world.item.ItemStack.isSameItemSameComponents(cursorStack, stack)) {
-                                int beforeCount = stack.getCount();
-                                ItemStack remaining = WarehouseManager.addFluid(warehouse, stack, player);
-                                slot.set(remaining);
-                                if (remaining.getCount() < beforeCount) changed = true;
+                // 双击收集会一次扫过背包里所有同类槽位，每个槽位都写一次仓库。
+                // 用批处理把这一整轮写入合并成一次缓存失效 / 一次同步排队，
+                // 否则 36 个槽位就是 36 次通知，仓库越大越卡。
+                return WarehouseManager.runBatched(warehouse, () -> {
+                    for (int i = 0; i < player.containerMenu.slots.size(); i++) {
+                        net.minecraft.world.inventory.Slot slot = player.containerMenu.slots.get(i);
+                        if (slot.container instanceof net.minecraft.world.entity.player.Inventory) {
+                            int containerSlot = slot.getContainerSlot();
+                            if (containerSlot >= 0 && containerSlot < 36) {
+                                ItemStack stack = slot.getItem();
+                                if (!stack.isEmpty() && net.minecraft.world.item.ItemStack.isSameItemSameComponents(cursorStack, stack)) {
+                                    ItemStack remaining = WarehouseManager.addFluid(warehouse, stack, player);
+                                    slot.set(remaining);
+                                }
                             }
                         }
                     }
-                }
-                return changed;
+                });
             });
 
             if (storedAny && player.containerMenu != null) {
@@ -594,16 +615,17 @@ public class ModServerNetworking {
         context.server().execute(() -> {
             ServerPlayer player = context.player();
             PlayerWarehouse warehouse = getWarehouse(player);
-            WarehouseService.commitIfWarehouseChanged(player, warehouse, "toggle_pinned", () -> {
-                warehouse.togglePinned(payload.slotId());
-                return null;
-            });
-            int sortedIndex = payload.slotId() + warehouse.getScrollOffset() * 9;
-            var sorted = warehouse.getSortedEntries();
-            if (sortedIndex >= 0 && sortedIndex < sorted.size()) {
-                boolean pinned = sorted.get(sortedIndex).isPinned();
-                ServerPlayNetworking.send(player, new S2CWarehousePinnedUpdatePayload(sortedIndex, pinned));
+            if (!authorize(player, warehouse, payload.generation())) return;
+            // 先把“切换了哪个物品”问清楚，再提交：提交只负责存档 + 排同步。
+            // 直接用槽位号回传给客户端是不安全的 —— 客户端的排序结果未必与服务端一致。
+            if (findWarehouseMenuSlot(player.containerMenu, payload.slotId(), false) == null) return;
+            Identifier toggledId = warehouse.togglePinned(payload.slotId());
+            if (toggledId == null) {
+                return;
             }
+            WarehouseService.commit(player, "toggle_pinned");
+            boolean pinned = warehouse.isPinnedItem(toggledId);
+            ServerPlayNetworking.send(player, new S2CWarehousePinnedUpdatePayload(toggledId, pinned));
         });
     }
 
@@ -621,13 +643,14 @@ public class ModServerNetworking {
             String recipeIdStr = recipeIdRaw.contains(" / ") ? recipeIdRaw.substring(recipeIdRaw.indexOf(" / ") + 3) : recipeIdRaw;
             if (recipeIdStr.endsWith("]")) recipeIdStr = recipeIdStr.substring(0, recipeIdStr.length() - 1);
 
-            net.minecraft.resources.Identifier id = net.minecraft.resources.Identifier.parse(recipeIdStr);
+            Identifier id = Identifier.tryParse(recipeIdStr);
+            if (id == null) return;
             net.minecraft.resources.ResourceKey<net.minecraft.world.item.crafting.Recipe<?>> key = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.RECIPE, id);
             net.minecraft.world.item.crafting.RecipeHolder<?> recipeHolder = ((ServerLevel) player.level()).getServer().getRecipeManager().byKey(key).orElse(null);
             if (recipeHolder == null || !(recipeHolder.value() instanceof net.minecraft.world.item.crafting.CraftingRecipe recipe)) return;
 
             PlayerWarehouse warehouse = getWarehouse(player);
-            if (!warehouse.isEnabled()) return;
+            if (!warehouse.isEnabled() || !warehouse.writable() || !menu.stillValid(player)) return;
 
             boolean is3x3 = isWarehouseCrafting || (isVanillaInventory && com.portablestorage.util.WarehouseUtils.is3x3Enabled(player));
             int gridWidth = is3x3 ? 3 : 2;
@@ -648,9 +671,29 @@ public class ModServerNetworking {
                 inventory.add(player.getInventory().getItem(i).copy());
             }
 
-            boolean completed;
-            try {
-                completed = WarehouseService.transaction(player, warehouse, "recipe_transfer", tx -> {
+            var group = warehouse.getSharedGroupWarehouses();
+            var cursor = menu.getCarried();
+            var carried = cursor.copy();
+            var stock = new com.portablestorage.logic.RecipeStock(warehouse,recipe.placementInfo().ingredients(),slotSnapshot.values());
+            warehouse.ledger().world().whenPrepared(player.getUUID(), () -> {
+                if (player.hasDisconnected() || !player.isAlive() || menu != player.containerMenu || !menu.stillValid(player)
+                        || !warehouse.isEnabled() || !warehouse.writable() || group != warehouse.getSharedGroupWarehouses()
+                        || !unchanged(menu.getCarried(),cursor,carried) || inventory.size() != player.getInventory().getContainerSize()) return false;
+                for (var entry : slotSnapshot.entrySet()) {
+                    if (!sameStack(entry.getKey().getItem(),entry.getValue())) return false;
+                }
+                for (int i=0; i<inventory.size(); i++) {
+                    if (!sameStack(player.getInventory().getItem(i),inventory.get(i))) return false;
+                }
+                return true;
+            }, stock::prepare, () -> {
+                WarehouseService.transaction(player, warehouse, "recipe_transfer", tx -> {
+                    tx.onRollback(() -> {
+                        slotSnapshot.forEach((slot, stack) -> slot.set(stack.copy()));
+                        int inventorySize = Math.min(inventory.size(), player.getInventory().getContainerSize());
+                        for (int i = 0; i < inventorySize; i++) player.getInventory().setItem(i, inventory.get(i).copy());
+                        player.getInventory().setChanged();
+                    });
                     if (craftingSlots.isEmpty()) return false;
 
                     for (Slot slot : craftingSlots) {
@@ -687,7 +730,7 @@ public class ModServerNetworking {
                         net.minecraft.world.item.crafting.Ingredient ingredient = ingredients.get(ingredientIdx);
                         if (ingredient == null || ingredient.isEmpty()) continue;
 
-                        ItemStack found = WarehouseManager.takeMatchingIngredient(warehouse, ingredient, 1);
+                        ItemStack found = stock.take(ingredient);
                         if (found.isEmpty()) {
                             int inventorySize = Math.min(36, player.getInventory().getContainerSize());
                             for (int invIdx = 0; invIdx < inventorySize; invIdx++) {
@@ -700,7 +743,8 @@ public class ModServerNetworking {
                         }
 
                         if (found.isEmpty()) return false;
-                        plannedStacks.put(targetContainerSlot, found);
+                        int gridSlot = (targetContainerSlot / recipeWidth) * gridWidth + targetContainerSlot % recipeWidth;
+                        plannedStacks.put(gridSlot, found);
                     }
 
                     for (Map.Entry<Integer, ItemStack> entry : plannedStacks.entrySet()) {
@@ -714,29 +758,25 @@ public class ModServerNetworking {
                         if (targetSlot == null || !targetSlot.mayPlace(entry.getValue())) return false;
                         targetSlot.set(entry.getValue());
                     }
-
                     tx.commit();
-                    menu.broadcastChanges();
                     return true;
                 });
-            } catch (RuntimeException | Error throwable) {
-                for (Map.Entry<Slot, ItemStack> entry : slotSnapshot.entrySet()) entry.getKey().set(entry.getValue().copy());
-                int inventorySize = Math.min(inventory.size(), player.getInventory().getContainerSize());
-                for (int i = 0; i < inventorySize; i++) player.getInventory().setItem(i, inventory.get(i).copy());
-                player.getInventory().setChanged();
-                throw throwable;
-            }
-            if (!completed) {
-                for (Map.Entry<Slot, ItemStack> entry : slotSnapshot.entrySet()) entry.getKey().set(entry.getValue().copy());
-                int inventorySize = Math.min(inventory.size(), player.getInventory().getContainerSize());
-                for (int i = 0; i < inventorySize; i++) player.getInventory().setItem(i, inventory.get(i).copy());
-                player.getInventory().setChanged();
-            }
+            });
         });
     }
 
     public static void handleRequestWarehouseSnapshot(C2SRequestWarehouseSnapshotPayload payload, ServerPlayNetworking.Context context) {
-        context.server().execute(() -> WarehouseService.sync(context.player()));
+        // 客户端明确请求仓库数据：这通常意味着它刚进入世界或窗口状态丢失。
+        // 按需同步下“一份快照”就是“当前可见窗口”，无需下整座仓库。
+        context.server().execute(() -> {
+            ServerPlayer player = context.player();
+            if (player.hasDisconnected()) return;
+            if (!ServerPlayNetworking.canSend(player, S2CWarehouseWindowPayload.TYPE)) {
+                player.sendSystemMessage(Component.literal("Portable Storage requires a client supporting warehouse protocol V3. / 请更新客户端随身仓库至支持 V3 协议的版本。"));
+                return;
+            }
+            com.portablestorage.storage.sync.WarehouseWindowService.sendWindow(player, getWarehouse(player), true);
+        });
     }
 
     public static void handleQuickToolSwap(C2SQuickToolSwapPayload payload, ServerPlayNetworking.Context context) {
@@ -744,66 +784,82 @@ public class ModServerNetworking {
             ServerPlayer player = context.player();
             PlayerWarehouse warehouse = getWarehouse(player);
             int slot = payload.slot();
-            if (!warehouse.isEnabled() || warehouse.getUpgrade(com.portablestorage.upgrade.ToolUpgrade.ID).isEmpty()) return;
+            if (!warehouse.writable() || !warehouse.isEnabled() || warehouse.getUpgrade(com.portablestorage.upgrade.ToolUpgrade.ID).isEmpty()) return;
             if (slot < 0 || slot >= com.portablestorage.storage.key.ToolWarehouseKey.SLOT_COUNT) return;
 
             ItemStack toolStack = warehouse.getToolSlotStack(slot);
             ItemStack handStack = player.getMainHandItem();
 
-            boolean handIsTool = !handStack.isEmpty() && (handStack.has(net.minecraft.core.component.DataComponents.TOOL) || handStack.has(net.minecraft.core.component.DataComponents.MAX_DAMAGE));
-
+            // Display stacks may be clamped to the item's max count. Check the actual slot balance.
+            if (handStack.getCount() > 1 || warehouse.getToolSlotAmount(slot) > 1) return;
             if (toolStack.isEmpty()) {
-                if (handStack.isEmpty() || !handIsTool) return;
-
+                if (handStack.isEmpty()) return;
                 int typeLimit = warehouse.getMaxStorageTypes();
                 if (typeLimit >= 0 && warehouse.getStoredItemTypeCount() >= typeLimit) return;
-                if (!WarehouseManager.canStoreItem(warehouse, handStack, player, "quick_tool_swap.hand")) return;
-
-                ItemStack handSnapshot = handStack.copy();
-                boolean completed;
-                try {
-                    completed = WarehouseService.transaction(player, warehouse, "quick_tool_swap.store_hand", tx -> {
-                        warehouse.setToolSlotStack(slot, handSnapshot.copyWithCount(1));
-                        player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, ItemStack.EMPTY);
-                        tx.commit();
-                        if (player.containerMenu != null) player.containerMenu.broadcastChanges();
-                        return true;
-                    });
-                } catch (RuntimeException | Error throwable) {
-                    player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, handSnapshot);
-                    throw throwable;
-                }
-                if (!completed) player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, handSnapshot);
-                return;
             }
-
-            if (!handStack.isEmpty() && !handIsTool) return;
-
             if (!handStack.isEmpty()) {
+                if (!handStack.has(net.minecraft.core.component.DataComponents.TOOL)
+                        && !handStack.has(net.minecraft.core.component.DataComponents.MAX_DAMAGE)) return;
                 if (!WarehouseManager.canStoreItem(warehouse, handStack, player, "quick_tool_swap.hand")) return;
             }
 
             ItemStack handSnapshot = handStack.copy();
-            ItemStack toolSnapshot = toolStack.copy();
-            boolean completed;
-            try {
-                completed = WarehouseService.transaction(player, warehouse, "quick_tool_swap.exchange", tx -> {
-                    if (handSnapshot.isEmpty()) {
-                        warehouse.setToolSlotStack(slot, ItemStack.EMPTY);
-                    } else {
-                        warehouse.setToolSlotStack(slot, handSnapshot.copyWithCount(1));
-                    }
-                    player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, toolSnapshot.copy());
-                    tx.commit();
-                    if (player.containerMenu != null) player.containerMenu.broadcastChanges();
-                    return true;
-                });
-            } catch (RuntimeException | Error throwable) {
-                player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, handSnapshot);
-                throw throwable;
-            }
-            if (!completed) player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, handSnapshot);
+            WarehouseService.transaction(player, warehouse, "quick_tool_swap", tx -> {
+                if (!warehouse.setToolSlotStack(slot, handSnapshot)) return false;
+                tx.onRollback(() -> player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, handSnapshot));
+                player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, toolStack);
+                tx.commit();
+                return true;
+            });
         });
+    }
+
+    private static boolean unchanged(ItemStack current, ItemStack original, ItemStack snapshot) {
+        return current == original && sameStack(current,snapshot);
+    }
+
+    private static boolean sameStack(ItemStack current, ItemStack snapshot) {
+        return current.getCount() == snapshot.getCount() && ItemStack.isSameItemSameComponents(current,snapshot);
+    }
+
+    private static void withBalance(ServerPlayer player, PlayerWarehouse warehouse, long generation, Slot slot,
+                                    ItemStack template, boolean quick, Runnable action) {
+        if (template.isEmpty() || template.is(com.portablestorage.item.ModItems.BOTTLED_EXPERIENCE)
+                || WarehouseManager.getFluidForVirtualItem(template.getItem()) != null) {
+            action.run();
+            return;
+        }
+        var menu = player.containerMenu;
+        var cursor = menu.getCarried();
+        var carried = cursor.copy();
+        boolean fromInventory = slot.container == player.getInventory();
+        var source = fromInventory ? slot.getItem() : ItemStack.EMPTY;
+        var expected = source.copy();
+        var group = warehouse.getSharedGroupWarehouses();
+        var key = new com.portablestorage.storage.key.ItemWarehouseKey(template);
+        warehouse.ledger().world().whenPrepared(player.getUUID(), () ->
+                player.containerMenu == menu && menu.stillValid(player) && slot.isActive()
+                && com.portablestorage.storage.sync.WarehouseWindowService.accepts(player,generation)
+                && canAccessWarehouseFromMenu(player,warehouse) && !warehouse.isFolded() && warehouse.writable()
+                && (!quick || warehouse.isQuickInteraction()) && group == warehouse.getSharedGroupWarehouses()
+                && unchanged(menu.getCarried(),cursor,carried)
+                && (!fromInventory || (slot.container == player.getInventory() && slot.mayPickup(player)
+                    && unchanged(slot.getItem(),source,expected))), () -> balancesReady(group, key), action);
+    }
+
+    private static boolean balancesReady(List<PlayerWarehouse> group, com.portablestorage.storage.key.ItemWarehouseKey key) {
+        boolean prepared = true;
+        for (var member : group) prepared &= member.ledger().prepare(key);
+        return prepared;
+    }
+
+    private static boolean authorize(ServerPlayer player, PlayerWarehouse warehouse, long generation) {
+        if (!canAccessWarehouseFromMenu(player, warehouse) || warehouse.isFolded()
+                || warehouse.ledger() == null || !warehouse.ledger().writable()) return false;
+        warehouse.ledger().world().cancelInteraction(player.getUUID());
+        if (com.portablestorage.storage.sync.WarehouseWindowService.accepts(player, generation)) return true;
+        WarehouseService.syncFull(player);
+        return false;
     }
 
     private static boolean canAccessWarehouseFromMenu(ServerPlayer player, PlayerWarehouse warehouse) {
@@ -846,8 +902,14 @@ public class ModServerNetworking {
         return WarehouseService.get(player);
     }
 
+    /**
+     * 视图状态变化（滚动/搜索/排序/行数）后的同步。
+     *
+     * <p>这里<b>不</b>调用 {@code commit}：仓库数据并没有变，把它标脏并触发
+     * {@code broadcastChanges} 会强制重排整座仓库（百万条目下每滚一格都要排一次）。
+     * 按需同步只需要重算并推送当前窗口。
+     */
     private static void syncChanges(ServerPlayer player) {
-        if (player.containerMenu != null) player.containerMenu.broadcastChanges();
-        WarehouseService.commit(player, "server_network.change");
+        WarehouseService.syncFull(player);
     }
 }

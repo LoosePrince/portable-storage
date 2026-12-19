@@ -2,7 +2,7 @@ package com.portablestorage.storage;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.junit.jupiter.api.Disabled;
+import com.portablestorage.MinecraftTest;
 import org.junit.jupiter.api.Test;
 
 import com.portablestorage.storage.core.UnifiedWarehouseStorage;
@@ -10,8 +10,7 @@ import com.portablestorage.storage.key.ItemWarehouseKey;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
-@Disabled("Requires Minecraft bootstrap/runtime registries.")
-class StorageBenchmarkTest {
+class StorageBenchmarkTest extends MinecraftTest {
     @Test
     void benchmark5kInsertExtractAnd10kSortRead() {
         UnifiedWarehouseStorage storage = new UnifiedWarehouseStorage(__ -> {

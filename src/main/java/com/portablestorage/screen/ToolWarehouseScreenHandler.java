@@ -44,17 +44,20 @@ public class ToolWarehouseScreenHandler extends AbstractContainerMenu {
     @Override
     public boolean stillValid(Player player) {
         PlayerWarehouse current = ModComponents.getWarehouse(player);
-        return current.isEnabled() && !current.getUpgrade(ToolUpgrade.ID).isEmpty();
+        return current.writable() && current.isEnabled() && !current.getUpgrade(ToolUpgrade.ID).isEmpty();
     }
 
     @Override
     public ItemStack quickMoveStack(Player player, int index) {
+        if (index < 0 || index >= slots.size() || !stillValid(player)) return ItemStack.EMPTY;
         ItemStack original = ItemStack.EMPTY;
         Slot slot = this.slots.get(index);
         if (slot == null || !slot.hasItem()) {
             return ItemStack.EMPTY;
         }
 
+        if (!slot.mayPickup(player)) return ItemStack.EMPTY;
+        if (player instanceof ServerPlayer serverPlayer) return transferTool(serverPlayer, index, slot);
         ItemStack moving = slot.getItem();
         original = moving.copy();
 
@@ -78,6 +81,33 @@ public class ToolWarehouseScreenHandler extends AbstractContainerMenu {
 
         slot.onTake(player, moving);
         return original;
+    }
+
+    private ItemStack transferTool(ServerPlayer player, int index, Slot source) {
+        boolean withdraw = index < 9;
+        ItemStack original = source.getItem().copy();
+        if (withdraw && warehouse.getToolSlotAmount(index) != 1) return ItemStack.EMPTY;
+        // Tool slots hold one item. Choose a destination before changing either inventory.
+        for (int i = withdraw ? 44 : 0; withdraw ? i >= 9 : i < 9; i += withdraw ? -1 : 1) {
+            Slot destination = slots.get(i);
+            if (!destination.mayPlace(original)) continue;
+            ItemStack present = destination.getItem();
+            if (!present.isEmpty() && (!withdraw || !ItemStack.isSameItemSameComponents(original, present)
+                    || present.getCount() >= destination.getMaxStackSize(original))) continue;
+            int toolSlot = withdraw ? index : i;
+            Slot inventory = withdraw ? destination : source;
+            ItemStack before = inventory.getItem().copy();
+            return WarehouseService.transaction(player, warehouse, "tool_warehouse.shift", tx -> {
+                if (!warehouse.setToolSlotStack(toolSlot, withdraw ? ItemStack.EMPTY : original.copyWithCount(1))) {
+                    return ItemStack.EMPTY;
+                }
+                tx.onRollback(() -> inventory.set(before));
+                inventory.set(original.copyWithCount(withdraw ? before.getCount() + 1 : before.getCount() - 1));
+                tx.commit();
+                return original;
+            });
+        }
+        return ItemStack.EMPTY;
     }
 
     private static final class ToolContainer implements Container {
@@ -112,41 +142,37 @@ public class ToolWarehouseScreenHandler extends AbstractContainerMenu {
         @Override
         public ItemStack removeItem(int slot, int amount) {
             ItemStack current = getItem(slot);
-            if (current.isEmpty() || amount <= 0) {
+            if (!warehouse.writable() || current.isEmpty() || amount <= 0) {
                 return ItemStack.EMPTY;
             }
             int removedCount = Math.min(amount, current.getCount());
             ItemStack removed = current.copyWithCount(removedCount);
             current.shrink(removedCount);
-            setItem(slot, current);
-            return removed;
+            return replace(slot, current) ? removed : ItemStack.EMPTY;
         }
 
         @Override
         public ItemStack removeItemNoUpdate(int slot) {
-            ItemStack current = getItem(slot);
-            setItem(slot, ItemStack.EMPTY);
-            return current;
+            return removeItem(slot, Integer.MAX_VALUE);
         }
 
         @Override
         public void setItem(int slot, ItemStack stack) {
-            if (!stack.isEmpty() && !isToolWarehouseItem(stack)) {
-                return;
-            }
+            replace(slot, stack);
+        }
+
+        private boolean replace(int slot, ItemStack stack) {
+            if (!stack.isEmpty() && !isToolWarehouseItem(stack)) return false;
             ItemStack normalized = stack.isEmpty() ? ItemStack.EMPTY : stack.copyWithCount(1);
             ItemStack before = warehouse.getToolSlotStack(slot);
             if (ItemStack.isSameItemSameComponents(before, normalized) && before.getCount() == normalized.getCount()) {
-                return;
+                return true;
             }
+            if (!warehouse.setToolSlotStack(slot, normalized)) return false;
             if (player instanceof ServerPlayer serverPlayer) {
-                WarehouseService.commitIfWarehouseChanged(serverPlayer, warehouse, "tool_warehouse.set_slot", () -> {
-                    warehouse.setToolSlotStack(slot, normalized);
-                    return null;
-                });
-            } else {
-                warehouse.setToolSlotStack(slot, normalized);
+                WarehouseService.commit(serverPlayer, "tool_warehouse.set_slot");
             }
+            return true;
         }
 
         @Override
@@ -182,8 +208,18 @@ public class ToolWarehouseScreenHandler extends AbstractContainerMenu {
         }
 
         @Override
+        public int getMaxStackSize() {
+            return 1;
+        }
+
+        @Override
+        public boolean mayPickup(Player player) {
+            return warehouse.writable() && super.mayPickup(player);
+        }
+
+        @Override
         public boolean mayPlace(ItemStack stack) {
-            if (stack.isEmpty() || stack.getCount() != 1 || !isToolWarehouseItem(stack)) {
+            if (!warehouse.writable() || stack.isEmpty() || !isToolWarehouseItem(stack)) {
                 return false;
             }
             if (!WarehouseManager.canStoreItem(warehouse, stack, player, "tool_warehouse.slot")) {

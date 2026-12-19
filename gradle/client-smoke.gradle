@@ -1,0 +1,23 @@
+// Test-only client mod; deliberately excluded from the published jar and nested dependencies.
+sourceSets {
+    clientSmoke {
+        compileClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.runtimeClasspath
+    }
+}
+loom {
+    mods {
+        portablestorage_client_smoke { sourceSet sourceSets.clientSmoke }
+    }
+    runs {
+        clientSmoke {
+            client()
+            source sourceSets.clientSmoke
+            runDir('build/warehouse-client-smoke')
+            vmArg '-Dfabric.client.gametest=true'
+            vmArg '-Dfabric.client.gametest.modid=portablestorage_client_smoke'
+            programArgs '--width', '1280', '--height', '800'
+        }
+    }
+}
+tasks.named('runClientSmoke') { timeout = java.time.Duration.ofMinutes(6) }

@@ -1,7 +1,6 @@
 package com.portablestorage.block.entity;
 
 import com.portablestorage.component.PlayerWarehouse;
-import com.portablestorage.component.WarehouseEntry;
 import com.portablestorage.logic.WarehouseManager;
 import com.portablestorage.storage.service.WarehouseService;
 import net.fabricmc.fabric.api.transfer.v1.item.ItemVariant;
@@ -12,16 +11,33 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.item.ItemStack;
 
-import java.util.Iterator;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-import com.portablestorage.storage.key.WarehouseStackKey;
-
+/**
+ * 绑定木桶的自动化物品存储。
+ *
+ * <h2>为什么不再复制共享组整表</h2>
+ * 旧实现对共享组内每个成员调用 {@code unifiedStorageSnapshot()} 保存整张表，
+ * 每次漏斗/管道操作的成本与仓库规模成正比，百万条目下会直接卡死主线程。
+ * 现在只按<b>白名单</b>（木桶内最多 5 个标记物品）做变体点查：
+ * <ul>
+ *   <li>枚举：白名单去重后逐个变体跨成员求和，成本 O(白名单 × 成员数)；</li>
+ *   <li>模拟（可插入量）：按精确变体查余额与种类上限，不遍历仓库；</li>
+ *   <li>直接提取 / 视图提取：按精确变体逐成员扣减，成本 O(成员数)。</li>
+ * </ul>
+ *
+ * <h2>事务</h2>
+ * 所有修改都发生在调用方传入的 Fabric 交易里。回滚不再手工恢复快照，而是通过
+ * {@link PlayerWarehouse#participateIn(TransactionContext, Runnable)} 把共享组各成员
+ * 登记为交易参与者：嵌套交易只回滚本层，最外层提交后才触发一次仓库提交。
+ * 因此“模拟”（打开嵌套交易后 abort）与真实操作的代码路径完全一致。
+ */
 public class BoundBarrelItemStorage implements Storage<ItemVariant> {
     private final PlayerWarehouse warehouse;
     private final SimpleContainer filters;
@@ -38,10 +54,8 @@ public class BoundBarrelItemStorage implements Storage<ItemVariant> {
     private boolean isAllowed(ItemVariant resource) {
         for (int i = 0; i < filters.getContainerSize(); i++) {
             ItemStack filterStack = filters.getItem(i);
-            if (!filterStack.isEmpty()) {
-                if (resource.matches(filterStack)) {
-                    return true;
-                }
+            if (!filterStack.isEmpty() && resource.matches(filterStack)) {
+                return true;
             }
         }
         return false;
@@ -50,128 +64,63 @@ public class BoundBarrelItemStorage implements Storage<ItemVariant> {
     @Override
     public long insert(ItemVariant resource, long maxAmount, TransactionContext transaction) {
         if (!isAllowed(resource) || maxAmount <= 0) return 0;
-        
-        long insertable = calculateInsertableAmount(resource, maxAmount);
-        if (insertable <= 0) return 0;
 
-        Map<PlayerWarehouse, Map<WarehouseStackKey, Long>> snapshot = snapshotSharedGroup();
-        ItemStack stack = resource.toStack((int) insertable);
+        // 物品堆叠数是 int：先截断再构造，避免 (int) 强转溢出成负数。
+        long requested = Math.min(maxAmount, Integer.MAX_VALUE);
+        ItemStack stack = resource.toStack((int) requested);
+
+        // 在修改之前登记交易参与者：abort 时由 Fabric 的 savepoint 回滚所有成员，
+        // 最外层 commit 时只提交一次仓库（替换旧的整表快照 + 手工恢复）。
+        warehouse.participateIn(transaction, () -> commitOwnerWarehouse("bound_barrel.insert"));
         warehouse.withSuppressedDirtyNotifications(() -> {
             WarehouseManager.addItem(warehouse, stack, null, "bound_barrel.insert");
             return null;
         });
-        long inserted = insertable - stack.getCount();
-        if (inserted <= 0) {
-            restoreSharedGroup(snapshot);
-            return 0;
-        }
-        
-        transaction.addCloseCallback((context, result) -> {
-            if (result.wasCommitted()) {
-                commitOwnerWarehouse("bound_barrel.insert");
-            } else {
-                restoreSharedGroup(snapshot);
-            }
-        });
-        
-        return inserted;
-    }
-    
-    /**
-     * 计算理论上能插入的最大数量
-     * @param resource 物品变体
-     * @param maxAmount 请求的最大数量
-     * @return 理论上能插入的数量
-     */
-    private long calculateInsertableAmount(ItemVariant resource, long maxAmount) {
-        long limit = warehouse.getMaxItemStackSize();
-        if (limit < 0) {
-            // 无限制，返回请求数量
-            return maxAmount;
-        }
-        
-        // 检查共享组中该物品的当前数量
-        long currentCount = 0;
-        ItemStack template = resource.toStack(1);
-        List<PlayerWarehouse> group = warehouse.getSharedGroupWarehouses();
-        for (PlayerWarehouse pw : group) {
-            currentCount += pw.getStoredItemAmount(template);
-        }
-        
-        // 计算还能插入多少
-        long canInsert = limit - currentCount;
-        if (canInsert <= 0) {
-            // 当前类型已满，检查是否还能添加新类型
-            if (currentCount == 0) {
-                // 该物品类型不存在，检查类型数量限制
-                int typeLimit = warehouse.getMaxStorageTypes();
-                if (typeLimit >= 0) {
-                    // 检查共享组中是否还有空间添加新类型
-                    int totalTypes = 0;
-                    for (PlayerWarehouse pw : group) {
-                        totalTypes = Math.max(totalTypes, pw.getStoredItemTypeCount());
-                    }
-                    if (totalTypes >= typeLimit) {
-                        return 0; // 类型数量已达上限
-                    }
-                }
-                // 可以添加新类型，但受单类型数量限制
-                return Math.min(maxAmount, limit);
-            }
-            // 当前类型已满且已存在，无法插入
-            return 0;
-        }
-        
-        return Math.min(maxAmount, canInsert);
+
+        // addItem 会按成员容量/种类上限实际接收，剩余数量留在 stack 里。
+        return requested - stack.getCount();
     }
 
     @Override
     public long extract(ItemVariant resource, long maxAmount, TransactionContext transaction) {
         if (!isAllowed(resource) || maxAmount <= 0) return 0;
 
-        long available = countAllowedResource(resource);
-        long requested = Math.min(available, maxAmount);
+        long requested = Math.min(countStored(warehouse, resource.toStack(1)), maxAmount);
         if (requested <= 0) return 0;
 
-        Map<PlayerWarehouse, Map<WarehouseStackKey, Long>> snapshot = snapshotSharedGroup();
-        ItemStack extracted = warehouse.withSuppressedDirtyNotifications(() ->
-                WarehouseManager.takeMatching(warehouse, resource.toStack(1), (int) requested, true));
-        long extractedCount = extracted.getCount();
-        if (extractedCount <= 0) {
-            restoreSharedGroup(snapshot);
-            return 0;
-        }
-
-        transaction.addCloseCallback((context, result) -> {
-            if (result.wasCommitted()) {
-                commitOwnerWarehouse("bound_barrel.extract");
-            } else {
-                restoreSharedGroup(snapshot);
-            }
-        });
-
-        return extractedCount;
+        warehouse.participateIn(transaction, () -> commitOwnerWarehouse("bound_barrel.extract"));
+        long extracted = warehouse.withSuppressedDirtyNotifications(
+                () -> extractStored(warehouse, resource.toStack(1), requested));
+        return Math.max(0, extracted);
     }
 
+    /**
+     * 按白名单枚举可用变体。
+     *
+     * <p>白名单最多 5 项，去重后逐个变体跨成员求和即可；不再遍历成员仓库的整张物品表。
+     */
     @Override
     public Iterator<StorageView<ItemVariant>> iterator() {
         List<StorageView<ItemVariant>> views = new ArrayList<>();
-        List<PlayerWarehouse> group = warehouse.getSharedGroupWarehouses();
-        
-        // 聚合组内所有物品
-        java.util.Map<ItemVariant, Long> merged = new java.util.LinkedHashMap<>();
-        for (PlayerWarehouse pw : group) {
-            for (WarehouseEntry entry : pw.getStorageList()) {
-                ItemVariant variant = ItemVariant.of(entry.getItemStack());
-                if (isAllowed(variant)) {
-                    merged.put(variant, merged.getOrDefault(variant, 0L) + entry.getCount());
-                }
+        Set<ItemVariant> seen = new LinkedHashSet<>();
+
+        for (int i = 0; i < filters.getContainerSize(); i++) {
+            ItemStack filterStack = filters.getItem(i);
+            if (filterStack.isEmpty()) {
+                continue;
+            }
+            ItemVariant variant = ItemVariant.of(filterStack);
+            if (!seen.add(variant)) {
+                continue; // 同一变体重复标记只算一次
+            }
+            ItemStack template = filterStack.copyWithCount(1);
+            long total = countStored(warehouse, template);
+            if (total > 0) {
+                views.add(new WarehouseItemStorageView(warehouse, variant, template, total,
+                        reason -> commitOwnerWarehouse(reason)));
             }
         }
 
-        for (java.util.Map.Entry<ItemVariant, Long> e : merged.entrySet()) {
-            views.add(new WarehouseItemStorageView(warehouse, e.getKey(), e.getValue(), reason -> commitOwnerWarehouse(reason)));
-        }
         return views.iterator();
     }
 
@@ -181,70 +130,68 @@ public class BoundBarrelItemStorage implements Storage<ItemVariant> {
         }
     }
 
-    private long countAllowedResource(ItemVariant resource) {
-        long totalCount = 0;
-        for (PlayerWarehouse pw : warehouse.getSharedGroupWarehouses()) {
-            for (WarehouseEntry entry : pw.getStorageList()) {
-                if (resource.matches(entry.getItemStack())) {
-                    totalCount += entry.getCount();
-                }
+    /** 共享组内某个精确变体的当前总数量（只读，O(成员数)）。 */
+    private static long countStored(PlayerWarehouse root, ItemStack template) {
+        long total = 0;
+        for (PlayerWarehouse pw : root.getSharedGroupWarehouses()) {
+            long amount = pw.getStoredItemAmount(template);
+            if (amount <= 0) {
+                continue;
+            }
+            if (Long.MAX_VALUE - total < amount) {
+                return Long.MAX_VALUE;
+            }
+            total += amount;
+        }
+        return total;
+    }
+
+    /** 按共享组优先顺序扣减某个精确变体，返回实际扣减量（O(成员数)）。 */
+    private static long extractStored(PlayerWarehouse root, ItemStack template, long amount) {
+        long extracted = 0;
+        for (PlayerWarehouse pw : root.getSharedGroupWarehouses()) {
+            if (extracted >= amount) {
+                break;
+            }
+            if (!pw.prepareItem(template)) break;
+            long got = pw.extractItemFromUnified(template, amount - extracted, false);
+            if (got > 0) {
+                extracted += got;
+                pw.markDirty();
             }
         }
-        return totalCount;
-    }
-
-    private Map<PlayerWarehouse, Map<WarehouseStackKey, Long>> snapshotSharedGroup() {
-        Map<PlayerWarehouse, Map<WarehouseStackKey, Long>> snapshot = new LinkedHashMap<>();
-        for (PlayerWarehouse pw : warehouse.getSharedGroupWarehouses()) {
-            snapshot.put(pw, pw.unifiedStorageSnapshot());
+        if (extracted > 0) {
+            root.markDirty();
         }
-        return snapshot;
-    }
-
-    private static void restoreSharedGroup(Map<PlayerWarehouse, Map<WarehouseStackKey, Long>> snapshot) {
-        for (Map.Entry<PlayerWarehouse, Map<WarehouseStackKey, Long>> entry : snapshot.entrySet()) {
-            entry.getKey().restoreUnifiedStorageSnapshot(entry.getValue());
-        }
+        return extracted;
     }
 
     private static class WarehouseItemStorageView implements StorageView<ItemVariant> {
         private final PlayerWarehouse warehouse;
         private final ItemVariant variant;
-        private final long amount;
+        private final ItemStack template;
         private final Consumer<String> onCommitted;
 
-        public WarehouseItemStorageView(PlayerWarehouse warehouse, ItemVariant variant, long amount, Consumer<String> onCommitted) {
+        public WarehouseItemStorageView(PlayerWarehouse warehouse, ItemVariant variant, ItemStack template,
+                long ignoredAmount, Consumer<String> onCommitted) {
             this.warehouse = warehouse;
             this.variant = variant;
-            this.amount = amount;
+            this.template = template;
             this.onCommitted = onCommitted;
         }
 
         @Override
         public long extract(ItemVariant resource, long maxAmount, TransactionContext transaction) {
             if (!resource.equals(variant) || maxAmount <= 0) return 0;
-            long requested = Math.min(amount, maxAmount);
-            Map<PlayerWarehouse, Map<WarehouseStackKey, Long>> snapshot = new LinkedHashMap<>();
-            for (PlayerWarehouse pw : warehouse.getSharedGroupWarehouses()) {
-                snapshot.put(pw, pw.unifiedStorageSnapshot());
-            }
 
-            ItemStack extracted = warehouse.withSuppressedDirtyNotifications(() ->
-                    WarehouseManager.takeMatching(warehouse, resource.toStack(1), (int) requested, true));
-            long extractedCount = extracted.getCount();
-            if (extractedCount <= 0) {
-                restoreSharedGroup(snapshot);
-                return 0;
-            }
-            
-            transaction.addCloseCallback((context, result) -> {
-                if (result.wasCommitted()) {
-                    onCommitted.accept("bound_barrel.view_extract");
-                } else {
-                    restoreSharedGroup(snapshot);
-                }
-            });
-            return extractedCount;
+            // 用实时余额（而不是枚举时的快照）决定可提取量，避免同一交易内多视图重复超额提取。
+            long requested = Math.min(countStored(warehouse, template), maxAmount);
+            if (requested <= 0) return 0;
+
+            warehouse.participateIn(transaction, () -> onCommitted.accept("bound_barrel.view_extract"));
+            long extracted = warehouse.withSuppressedDirtyNotifications(
+                    () -> extractStored(warehouse, template, requested));
+            return Math.max(0, extracted);
         }
 
         @Override
@@ -259,13 +206,18 @@ public class BoundBarrelItemStorage implements Storage<ItemVariant> {
 
         @Override
         public long getAmount() {
-            return amount;
+            return countStored(warehouse, template);
         }
 
         @Override
         public long getCapacity() {
-            return warehouse.getMaxItemStackSize();
+            long capacity = 0;
+            for (PlayerWarehouse member : warehouse.getSharedGroupWarehouses()) {
+                long limit = member.getMaxItemStackSize();
+                if (limit <= 0 || limit > Long.MAX_VALUE - capacity) return Long.MAX_VALUE;
+                capacity += limit;
+            }
+            return capacity;
         }
     }
 }
-

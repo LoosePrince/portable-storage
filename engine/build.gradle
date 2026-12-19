@@ -1,0 +1,39 @@
+subprojects {
+    apply plugin: 'java-library'
+    group = 'com.portablestorage'
+    version = '3.0.0'
+    repositories { mavenCentral() }
+    java {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+        withSourcesJar()
+    }
+    tasks.withType(JavaCompile).configureEach {
+        options.release = 17
+        options.encoding = 'UTF-8'
+    }
+    dependencies {
+        testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+        testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2'
+    }
+    test { useJUnitPlatform() }
+}
+project(':warehouse-mvstore') {
+    dependencies {
+        api project(':warehouse-core')
+        implementation project(':warehouse-query')
+        implementation 'com.h2database:h2-mvstore:2.5.252'
+    }
+}
+project(':warehouse-engine') {
+    dependencies {
+        api project(':warehouse-core')
+        api project(':warehouse-query')
+        api project(':warehouse-mvstore')
+    }
+}
+project(':warehouse-tools') {
+    apply plugin: 'application'
+    dependencies { implementation project(':warehouse-engine') }
+    application { mainClass = 'com.portablestorage.engine.WarehouseTool' }
+}

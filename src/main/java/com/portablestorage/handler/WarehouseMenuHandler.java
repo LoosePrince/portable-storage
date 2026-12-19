@@ -214,7 +214,7 @@ public class WarehouseMenuHandler {
     }
 
     public static boolean moveUpgradeToPlayerInventory(AbstractContainerMenu menu, Slot upgradeSlot) {
-        if (!(upgradeSlot instanceof UpgradeSlot) || !upgradeSlot.hasItem()) {
+        if (!(upgradeSlot instanceof UpgradeSlot upgrade) || !upgrade.getWarehouse().writable() || !upgradeSlot.hasItem()) {
             return false;
         }
 

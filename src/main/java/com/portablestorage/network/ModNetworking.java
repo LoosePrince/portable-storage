@@ -46,8 +46,10 @@ public class ModNetworking {
                 PayloadTypeRegistry.clientboundPlay().register(S2COpenFoodFilterPayload.TYPE, S2COpenFoodFilterPayload.CODEC);
                 PayloadTypeRegistry.clientboundPlay().register(S2CWarehousePinnedUpdatePayload.TYPE,
                                 S2CWarehousePinnedUpdatePayload.CODEC);
-                PayloadTypeRegistry.clientboundPlay().register(S2CWarehouseSnapshotPayload.TYPE,
-                                S2CWarehouseSnapshotPayload.CODEC);
+                PayloadTypeRegistry.clientboundPlay().register(S2CDebugStatsPayload.TYPE,
+                                S2CDebugStatsPayload.CODEC);
+                PayloadTypeRegistry.clientboundPlay().register(S2CWarehouseWindowPayload.TYPE,
+                                S2CWarehouseWindowPayload.CODEC);
         }
 
         public static void registerServerReceivers() {

@@ -8,9 +8,12 @@ import com.portablestorage.component.PlayerWarehouse;
 import com.portablestorage.config.ModConfig;
 import com.portablestorage.config.YACLConfig;
 import com.portablestorage.logic.WarehouseManager;
+import com.portablestorage.storage.key.ItemWarehouseKey;
+import com.portablestorage.storage.key.WarehouseStackKey;
 import com.portablestorage.mixin.client.AbstractContainerScreenAccessor;
 import com.portablestorage.mixin.client.ScreenAccessor;
 import com.portablestorage.network.C2SDoubleClickQuickStorePayload;
+import static com.portablestorage.storage.sync.ClientWarehouseState.generation;
 import com.portablestorage.network.C2SDropWarehouseItemPayload;
 import com.portablestorage.network.C2STogglePinnedPayload;
 import com.portablestorage.network.C2SUpdateFrozenStatePayload;
@@ -365,8 +368,8 @@ public class WarehouseWidget {
 
     public void updateFrozenMode() {
         if (!shouldShow()) return;
-        boolean isPressed = InputConstants.isKeyDown(Minecraft.getInstance().getWindow(), InputConstants.KEY_LCONTROL)
-                || InputConstants.isKeyDown(Minecraft.getInstance().getWindow(), InputConstants.KEY_RCONTROL);
+        boolean isPressed = InputConstants.isKeyDown(net.minecraft.client.Minecraft.getInstance().getWindow(), InputConstants.KEY_LCONTROL)
+                || InputConstants.isKeyDown(net.minecraft.client.Minecraft.getInstance().getWindow(), InputConstants.KEY_RCONTROL);
         if (isPressed != warehouse.isFrozen()) {
             warehouse.setFrozen(isPressed);
             ClientPlayNetworking.send(new C2SUpdateFrozenStatePayload(isPressed));
@@ -390,8 +393,8 @@ public class WarehouseWidget {
     }
 
     public void refreshAfterFoldChange() {
-        if (warehouse.isFolded() && this.searchBox != null) {
-            this.searchBox.setFocused(false);
+        if (warehouse.isFolded()) {
+            dropSearchFocus();
         }
         refreshScreen();
     }
@@ -409,6 +412,13 @@ public class WarehouseWidget {
         return this.searchBox.charTyped(event);
     }
 
+    /**
+     * 搜索框是否在接收键盘输入。收到输入前应优先于任何屏幕/模组快捷键处理。
+     */
+    public boolean isSearchFocused() {
+        return this.searchBox != null && this.searchBox.isVisible() && this.searchBox.active && this.searchBox.isFocused();
+    }
+
     private void updateSearchBoxState() {
         AbstractContainerScreenAccessor screenAccessor = (AbstractContainerScreenAccessor) screen;
         int imageHeight = screenAccessor.portablestorage$getImageHeight();
@@ -424,7 +434,10 @@ public class WarehouseWidget {
     }
 
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (!shouldShow()) return false;
+        if (!shouldShow()) {
+            unfocusSearchIfNeeded(mouseX, mouseY);
+            return false;
+        }
 
         // Left click clear cross icon logic
         if (!warehouse.isFolded() && button == 0 && isMouseOverSearchClear(mouseX, mouseY)) {
@@ -445,6 +458,9 @@ public class WarehouseWidget {
                 return false;
             }
         }
+
+        // 点击搜索框以外的任何位置都应退出搜索输入状态
+        unfocusSearchIfNeeded(mouseX, mouseY);
 
         Minecraft minecraft = Minecraft.getInstance();
         Player player = minecraft.player;
@@ -479,9 +495,13 @@ public class WarehouseWidget {
                 int col = (int) ((mouseX - baseX) / WarehouseConstants.SLOT_SIZE);
                 int row = (int) ((mouseY - baseY) / WarehouseConstants.SLOT_SIZE);
                 int visibleIndex = row * WarehouseConstants.SLOTS_PER_ROW + col;
-                int sortedIndex = visibleIndex + warehouse.getScrollOffset() * WarehouseConstants.SLOTS_PER_ROW;
+                // 窗口模式下 getSortedEntries() 返回的就是当前可见段，不能再叠加滚动偏移，
+                // 否则滚动到第二屏之后中键收藏会全部失效（下标越界）。
+                int sortedIndex = warehouse.isWindowMode()
+                        ? visibleIndex
+                        : visibleIndex + warehouse.getScrollOffset() * WarehouseConstants.SLOTS_PER_ROW;
                 if (sortedIndex >= 0 && sortedIndex < warehouse.getSortedEntries().size()) {
-                    ClientPlayNetworking.send(new C2STogglePinnedPayload(visibleIndex));
+                    ClientPlayNetworking.send(new C2STogglePinnedPayload(visibleIndex, generation()));
                     return true;
                 }
             }
@@ -509,7 +529,7 @@ public class WarehouseWidget {
                 }
             }
 
-            if (InputConstants.isKeyDown(Minecraft.getInstance().getWindow(), InputConstants.KEY_LSHIFT)
+            if (InputConstants.isKeyDown(net.minecraft.client.Minecraft.getInstance().getWindow(), InputConstants.KEY_LSHIFT)
                     && warehouse.isQuickInteraction()
                     && !warehouse.isFolded()
                     && com.portablestorage.handler.WarehouseMenuHandler.isAdaptedMenu(screen.getMenu())) {
@@ -530,14 +550,14 @@ public class WarehouseWidget {
                     if (isDoubleClick) {
                         ItemStack cursorStack = screen.getMenu().getCarried();
                         if (!cursorStack.isEmpty()) {
-                            ClientPlayNetworking.send(new C2SDoubleClickQuickStorePayload());
+                            ClientPlayNetworking.send(new C2SDoubleClickQuickStorePayload(generation()));
                             lastClickTime = 0;
                             lastClickX = -1;
                             lastClickY = -1;
                             return true;
                         }
                     } else {
-                        ClientPlayNetworking.send(new QuickTransferPayload(clickedSlot.getContainerSlot(), isWarehouseSlot && !isUpgradeSlot, isUpgradeSlot));
+                        ClientPlayNetworking.send(new QuickTransferPayload(clickedSlot.getContainerSlot(), isWarehouseSlot && !isUpgradeSlot, isUpgradeSlot, generation()));
                         lastClickTime = currentTime;
                         lastClickX = mouseX;
                         lastClickY = mouseY;
@@ -552,22 +572,11 @@ public class WarehouseWidget {
 
             // Normal Left/Right click on Warehouse or Upgrade slot
             if ((isWarehouseSlot || isUpgradeSlot) && (button == 0 || button == 1)) {
-                ItemStack cursorStack = screen.getMenu().getCarried();
-                if (isUpgradeSlot) {
-                    com.portablestorage.handler.WarehouseMenuHandler.handleUpgradeSlotClick(
-                            screen.getMenu(), clickedSlot, button);
-                } else {
-                    if (!cursorStack.isEmpty()) {
-                        ItemStack remaining = WarehouseManager.addFluid(warehouse, cursorStack, player, "warehouse_click.main_slot");
-                        screen.getMenu().setCarried(remaining);
-                    } else {
-                        int amount = (button == 1) ? 1 : 64;
-                        ItemStack taken = WarehouseManager.removeItem(warehouse, clickedSlot.getContainerSlot(), amount, false);
-                        screen.getMenu().setCarried(taken);
-                    }
-                }
-
-                ClientPlayNetworking.send(new C2SClickWarehouseSlotPayload(clickedSlot.getContainerSlot(), button, isUpgradeSlot));
+                ClientPlayNetworking.send(new C2SClickWarehouseSlotPayload(
+                        clickedSlot.getContainerSlot(), button, isUpgradeSlot, generation()));
+                lastClickTime = 0;
+                lastClickX = -1;
+                lastClickY = -1;
                 return true;
             }
         }
@@ -745,27 +754,24 @@ public class WarehouseWidget {
         return false;
     }
 
-    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+    public boolean keyPressed(KeyEvent event) {
         if (this.searchBox != null) {
             SearchInputPolicy.KeyAction action = SearchInputPolicy.resolveKeyAction(
-                    this.searchBox.isVisible(), this.searchBox.active, this.searchBox.isFocused(), keyCode);
+                    this.searchBox.isVisible(), this.searchBox.active, this.searchBox.isFocused(), event.key());
             if (action == SearchInputPolicy.KeyAction.UNFOCUS) {
-                this.searchBox.setFocused(false);
-                if (screen != null) screen.setFocused(null);
+                dropSearchFocus();
                 CompatibilityDebug.log("search", () -> "escape unfocused warehouse search box");
                 return true;
             }
             if (action == SearchInputPolicy.KeyAction.FORWARD_AND_CONSUME) {
-                KeyEvent event = new KeyEvent(keyCode, scanCode, modifiers);
                 this.searchBox.keyPressed(event);
-                CompatibilityDebug.log("search", () -> "consumed key " + keyCode + " while warehouse search box was focused");
+                CompatibilityDebug.log("search", () -> "consumed key " + event.key() + " while warehouse search box was focused");
                 return true;
             }
         }
 
         if (shouldShow() && !warehouse.isFolded()) {
             Minecraft minecraft = Minecraft.getInstance();
-            KeyEvent event = new KeyEvent(keyCode, scanCode, modifiers);
             if (minecraft.options.keyDrop.matches(event)) {
                 Slot hSlot = ((AbstractContainerScreenAccessor) screen).portablestorage$getHoveredSlot();
                 if (hSlot != null && hSlot.container instanceof PlayerWarehouse && hSlot.hasItem()) {
@@ -773,9 +779,10 @@ public class WarehouseWidget {
                     if (WarehouseManager.isVirtualFluid(stack.getItem())) {
                         return true;
                     }
-                    boolean dropFullStack = InputConstants.isKeyDown(Minecraft.getInstance().getWindow(),
-                            InputConstants.KEY_LCONTROL);
-                    ClientPlayNetworking.send(new C2SDropWarehouseItemPayload(hSlot.getContainerSlot(), dropFullStack));
+                    boolean dropFullStack = InputConstants.isKeyDown(net.minecraft.client.Minecraft.getInstance().getWindow(), InputConstants.KEY_LCONTROL);
+                    // 丢弃请求走“窗口内槽位”语义：服务端也是按窗口解析的，
+                    // 因此这里不需要（也不能）再叠加服务端下发的 scrollOffset。
+                    ClientPlayNetworking.send(new C2SDropWarehouseItemPayload(hSlot.getContainerSlot(), dropFullStack, generation()));
                     return true;
                 }
             }
@@ -827,7 +834,7 @@ public class WarehouseWidget {
                 + WarehouseConstants.SCROLLBAR_Y_OFFSET;
         int scrollbarHeight = warehouse.getVisibleRows() * WarehouseConstants.SLOT_SIZE
                 - WarehouseConstants.SCROLLBAR_PADDING;
-        int totalRows = (int) Math.ceil(warehouse.getSortedEntries().size() / (double) WarehouseConstants.SLOTS_PER_ROW);
+        int totalRows = (int) Math.ceil(warehouse.totalDisplayEntries() / (double) WarehouseConstants.SLOTS_PER_ROW);
         int visibleRows = warehouse.getVisibleRows();
         int maxOffset = Math.max(0, totalRows - visibleRows);
 
@@ -877,6 +884,34 @@ public class WarehouseWidget {
         pendingSearchText = null;
         lastSearchUpdateTime = System.currentTimeMillis();
         sendSearchTextToServer("");
+    }
+
+    /**
+     * 点击搜索框之外时取消搜索框焦点，避免退出搜索状态后仍持续拦截键盘输入。
+     */
+    private void unfocusSearchIfNeeded(double mouseX, double mouseY) {
+        if (this.searchBox == null) return;
+        boolean mouseOverSearch = this.searchBox.isVisible() && this.searchBox.isMouseOver(mouseX, mouseY);
+        if (!SearchInputPolicy.shouldUnfocusOnClickOutside(
+                this.searchBox.isVisible(), this.searchBox.active, this.searchBox.isFocused(), mouseOverSearch)) {
+            return;
+        }
+        dropSearchFocus();
+        CompatibilityDebug.log("search", () -> "click outside unfocused warehouse search box");
+    }
+
+    /** 供屏幕级别的鼠标处理调用：点击搜索框外时取消焦点。 */
+    public void dropSearchFocusIfClickedOutside(double mouseX, double mouseY) {
+        unfocusSearchIfNeeded(mouseX, mouseY);
+    }
+
+    private void dropSearchFocus() {
+        if (this.searchBox != null) {
+            this.searchBox.setFocused(false);
+        }
+        if (screen != null && screen.getFocused() == this.searchBox) {
+            screen.setFocused(null);
+        }
     }
 
     private static void sendSearchTextToServer(String text) {

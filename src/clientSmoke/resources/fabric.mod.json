@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "portablestorage_client_smoke",
+  "version": "1.0.0",
+  "name": "Warehouse client interaction tests",
+  "environment": "client",
+  "entrypoints": { "fabric-client-gametest": ["com.portablestorage.test.WarehouseClientSmoke"] },
+  "depends": { "portablestorage": "*", "fabric-client-gametest-api-v1": "*" }
+}

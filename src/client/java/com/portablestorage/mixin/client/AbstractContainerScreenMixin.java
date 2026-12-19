@@ -74,14 +74,14 @@ public abstract class AbstractContainerScreenMixin implements WarehouseScreen {
 
     @Inject(method = "mouseClicked", at = @At("HEAD"), cancellable = true)
     private void onMouseClicked(MouseButtonEvent event, boolean doubleClick, CallbackInfoReturnable<Boolean> cir) {
-        if (warehouseWidget != null && warehouseWidget.mouseClicked(event.x(), event.y(), event.button())) {
+        if (warehouseWidget != null && warehouseWidget.mouseClicked(event.x(), event.y(), containerButton(event.button()))) {
             cir.setReturnValue(true);
         }
     }
 
     @Inject(method = "mouseReleased", at = @At("HEAD"), cancellable = true)
     private void onMouseReleased(MouseButtonEvent event, CallbackInfoReturnable<Boolean> cir) {
-        if (warehouseWidget != null && warehouseWidget.mouseReleased(event.x(), event.y(), event.button())) {
+        if (warehouseWidget != null && warehouseWidget.mouseReleased(event.x(), event.y(), containerButton(event.button()))) {
             cir.setReturnValue(true);
         }
     }
@@ -89,13 +89,23 @@ public abstract class AbstractContainerScreenMixin implements WarehouseScreen {
     @Inject(method = "mouseDragged", at = @At("HEAD"), cancellable = true)
     private void onMouseDragged(MouseButtonEvent event, double dx, double dy, CallbackInfoReturnable<Boolean> cir) {
         if (warehouseWidget != null
-                && warehouseWidget.mouseDragged(event.x(), event.y(), event.button(), dx, dy)) {
+                && warehouseWidget.mouseDragged(event.x(), event.y(), containerButton(event.button()), dx, dy)) {
             cir.setReturnValue(true);
         }
     }
 
+    /** This version uses GLFW: left=0, right=1, middle=2 already match the menu. */
+    private static int containerButton(int button) {
+        return button;
+    }
+
     @Inject(method = "keyPressed", at = @At("HEAD"), cancellable = true)
     private void onKeyPressed(KeyEvent event, CallbackInfoReturnable<Boolean> cir) {
+        // 搜索框聚焦时优先接收按键，避免仓库快捷键（如折叠/展开）抢走输入
+        if (warehouseWidget != null && warehouseWidget.isSearchFocused() && warehouseWidget.keyPressed(event)) {
+            cir.setReturnValue(true);
+            return;
+        }
         if (QuickToolClientState.handleNumberKey(event.key())) {
             cir.setReturnValue(true);
             return;
@@ -105,7 +115,7 @@ public abstract class AbstractContainerScreenMixin implements WarehouseScreen {
             cir.setReturnValue(true);
             return;
         }
-        if (warehouseWidget != null && warehouseWidget.keyPressed(event.key(), event.scancode(), event.modifiers())) {
+        if (warehouseWidget != null && warehouseWidget.keyPressed(event)) {
             cir.setReturnValue(true);
         }
     }

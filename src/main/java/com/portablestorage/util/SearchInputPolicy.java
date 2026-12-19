@@ -1,6 +1,7 @@
 package com.portablestorage.util;
 
 public final class SearchInputPolicy {
+    /** Minecraft 26.2 still uses GLFW key codes; Escape is 256. */
     public static final int ESCAPE_KEY = 256;
     public static final int RIGHT_MOUSE_BUTTON = 1;
 
@@ -22,5 +23,17 @@ public final class SearchInputPolicy {
 
     public static boolean shouldClearAndFocus(boolean visible, boolean active, boolean mouseOver, int button) {
         return visible && active && mouseOver && button == RIGHT_MOUSE_BUTTON;
+    }
+
+    public static boolean shouldUnfocusOnClickOutside(boolean visible, boolean active, boolean focused, boolean mouseOver) {
+        return visible && active && focused && !mouseOver;
+    }
+
+    /**
+     * 搜索框聚焦时，按键必须先交给搜索框处理，ESC 取消焦点，其他按键作为文本输入消费，
+     * 不能被仓库快捷键（折叠/展开等）或屏幕快捷键抢先消费。
+     */
+    public static boolean searchTakesKeyPrecedence(boolean visible, boolean active, boolean focused) {
+        return visible && active && focused;
     }
 }

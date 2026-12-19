@@ -50,6 +50,7 @@ public class WarehouseActivationHandler {
 
             if (targetType != null) {
                 PlayerWarehouse warehouse = WarehouseService.get(player);
+                if (warehouse == null || !warehouse.writable()) return InteractionResult.FAIL;
                 WarehouseType currentType = warehouse.getType();
                 Item activationItem = targetType == WarehouseType.FULL ? fullItem : baseItem;
                 Component itemName = Component.translatable(activationItem.getDescriptionId());

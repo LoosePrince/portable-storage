@@ -3,7 +3,7 @@
 <p align="center">
   <img src="docs/img/icon.png" />
   <br>
-  <span style="font-size: 24px; font-weight: bold;">Portable Storage 2</span>
+  <span style="font-size: 24px; font-weight: bold;">Portable Storage 3</span>
 </p>
 
 <div align="center">

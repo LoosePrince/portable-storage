@@ -31,6 +31,17 @@ repositories {
 	}
 }
 
+sourceSets {
+    gametest {
+        compileClasspath += main.output + main.compileClasspath
+        runtimeClasspath += main.output + main.runtimeClasspath
+    }
+}
+
+// A named instance lets recovery drills run on a different copy of the test world.
+def testInstance = providers.gradleProperty('warehouseTestInstance').getOrElse('warehouse-gametest')
+if (!(testInstance ==~ /warehouse-[a-zA-Z0-9_-]+/)) throw new GradleException('Invalid warehouse test instance')
+
 loom {
 	splitEnvironmentSourceSets()
 
@@ -39,9 +50,19 @@ loom {
 			sourceSet sourceSets.main
 			sourceSet sourceSets.client
 		}
+        "portablestorage_gametest" {
+            sourceSet sourceSets.gametest
+        }
 	}
 
 	runs {
+        gametest {
+            server()
+            source sourceSets.gametest
+            runDir("build/${testInstance}")
+            vmArg '-Dfabric-api.gametest'
+            vmArg "-Dfabric-api.gametest.report-file=${layout.buildDirectory.get()}/${testInstance}.xml"
+        }
         client {
             client()
             setConfigName("Fabric Client")
@@ -74,6 +95,12 @@ dependencies {
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
 
+	implementation 'com.portablestorage:warehouse-engine:3.0.0'
+	['core', 'query', 'mvstore', 'engine'].each { module ->
+		include "com.portablestorage:warehouse-${module}:3.0.0"
+	}
+	include 'com.h2database:h2-mvstore:2.5.252'
+
 	// Night Config (TOML)
 	implementation "com.electronwill.night-config:toml:${project.night_config_version}"
 	include "com.electronwill.night-config:toml:${project.night_config_version}"
@@ -100,6 +127,18 @@ dependencies {
 
 test {
 	useJUnitPlatform()
+}
+
+tasks.register('warehouseComponentScale', Test) {
+    group = 'verification'
+    description = 'Import and verify one million distinct Minecraft component stacks in an isolated world.'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    filter.includeTestsMatching('com.portablestorage.storage.world.WorldInventoryTest.packedMinecraftComponentsSurviveMigration')
+    maxHeapSize = '512m'
+    systemProperty 'warehouse.component.rows', '1000000'
+    testLogging.showStandardStreams = true
 }
 
 processResources {
@@ -131,6 +170,10 @@ jar {
 		rename { "${it}_${inputs.properties.archivesName}"}
 	}
 }
+
+// Test the release artifact without Loom's development classpath or unpacked mod dependencies.
+apply from: 'gradle/packaged-gametest.gradle'
+apply from: 'gradle/client-smoke.gradle'
 
 // configure the maven publication
 publishing {

@@ -1,6 +1,8 @@
 package com.portablestorage.screen;
 
 import com.portablestorage.client.gui.ClientScreens;
+import com.portablestorage.client.gui.WarehouseScreen;
+import com.portablestorage.client.gui.WarehouseWidget;
 import com.portablestorage.component.ModComponents;
 import com.portablestorage.component.PlayerWarehouse;
 import com.portablestorage.util.WarehouseConstants;
@@ -41,7 +43,12 @@ public class CraftingWarehouseScreen extends AbstractContainerScreen<CraftingWar
     public boolean keyPressed(KeyEvent event) {
         // 大部分键盘事件处理由 AbstractContainerScreenMixin 和 WarehouseWidget 处理
         // 合成界面特有的 ESC 返回背包逻辑
-        if (event.key() == 256) { // ESC
+        if (event.isEscape()) {
+            // 搜索框聚焦时，第一次 ESC 只退出搜索状态，不离开界面
+            WarehouseWidget widget = ((WarehouseScreen) this).portablestorage$getWarehouseWidget();
+            if (widget != null && widget.isSearchFocused()) {
+                return super.keyPressed(event);
+            }
             returnToInventoryScreen();
             return true;
         }

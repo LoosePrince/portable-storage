@@ -1,0 +1,104 @@
+MVStore 2.5.252 split=4096 keys=48
+load 2.832s 170.01 MiB
+reopen + prepare 0.887s 170.01 MiB
+     254 B/op random id            n= 20000 avg=  0.0042 p50=  0.0019 p95=  0.0179 p99=  0.0304 max=  0.4174 hash=8f0ebbaa94618bff
+       0 B/op deep keys            n=   500 avg=  0.0012 p50=  0.0007 p95=  0.0013 p99=  0.0043 max=  0.1306 hash=55e6ca794bf86b61
+  181109 B/op deep full            n=   500 avg=  0.9023 p50=  0.7559 p95=  1.3759 p99=  1.9915 max= 80.3404 hash=da467005e06032e1
+  101862 B/op 64 hot changes       n=   200 avg=  1.5066 p50=  1.3614 p95=  2.2204 p99=  3.0138 max= 12.9248 hash=0000000000000000
+wall time 0.3074 s incl. final drain 0.0000 s, 41644.0 rows/s
+  479790 B/op 64 random changes    n=   200 avg=  3.9940 p50=  3.8129 p95=  5.4389 p99=  6.7288 max= 23.7730 hash=0000000000000000
+wall time 0.8003 s incl. final drain 0.0000 s, 15993.1 rows/s
+       0 B/op deep keys            n=   500 avg=  0.0006 p50=  0.0004 p95=  0.0007 p99=  0.0027 max=  0.0489 hash=ba8953d7b02eee42
+  185236 B/op deep full            n=   500 avg=  0.8065 p50=  0.8428 p95=  1.4234 p99=  1.7376 max= 17.3828 hash=ce1325e64774d45a
+Verified two million index keys and 128 windows
+after writes + live verification 3.596s 193.16 MiB
+Verified two million index keys and 128 windows
+Verified two million index keys and 128 windows live and again after reopen
+
+MVStore 2.5.252 split=2048 keys=48
+load 3.466s 173.44 MiB
+reopen + prepare 0.959s 173.44 MiB
+     259 B/op random id            n= 20000 avg=  0.0044 p50=  0.0019 p95=  0.0188 p99=  0.0322 max=  0.9656 hash=8f0ebbaa94618bff
+       0 B/op deep keys            n=   500 avg=  0.0016 p50=  0.0007 p95=  0.0012 p99=  0.0109 max=  0.2880 hash=55e6ca794bf86b61
+  108565 B/op deep full            n=   500 avg=  0.7675 p50=  0.8633 p95=  1.5753 p99=  1.8746 max=  2.1894 hash=da467005e06032e1
+  100258 B/op 64 hot changes       n=   200 avg=  2.2140 p50=  1.5843 p95=  3.0615 p99=  4.0546 max= 98.3409 hash=0000000000000000
+wall time 0.4478 s incl. final drain 0.0000 s, 28583.0 rows/s
+  593219 B/op 64 random changes    n=   200 avg=  5.6164 p50=  4.9967 p95=  6.8681 p99= 29.4847 max= 72.8832 hash=0000000000000000
+wall time 1.1261 s incl. final drain 0.0000 s, 11366.5 rows/s
+       0 B/op deep keys            n=   500 avg=  0.0010 p50=  0.0005 p95=  0.0008 p99=  0.0062 max=  0.0740 hash=ba8953d7b02eee42
+  108587 B/op deep full            n=   500 avg=  0.8054 p50=  0.8123 p95=  1.5340 p99=  1.8817 max= 27.6150 hash=ce1325e64774d45a
+Verified two million index keys and 128 windows
+after writes + live verification 4.029s 195.86 MiB
+Verified two million index keys and 128 windows
+Verified two million index keys and 128 windows live and again after reopen
+
+MVStore 2.5.252 split=1024 keys=48
+load 4.412s 184.47 MiB
+reopen + prepare 1.402s 184.47 MiB
+      14 B/op random id            n= 20000 avg=  0.0031 p50=  0.0023 p95=  0.0047 p99=  0.0100 max=  0.8730 hash=8f0ebbaa94618bff
+       0 B/op deep keys            n=   500 avg=  0.0013 p50=  0.0008 p95=  0.0013 p99=  0.0058 max=  0.1200 hash=55e6ca794bf86b61
+   97299 B/op deep full            n=   500 avg=  1.4326 p50=  1.2239 p95=  2.4521 p99=  3.7075 max=108.1482 hash=da467005e06032e1
+  111238 B/op 64 hot changes       n=   200 avg=  1.7579 p50=  1.5865 p95=  2.8810 p99=  3.6903 max=  4.5556 hash=0000000000000000
+wall time 0.3572 s incl. final drain 0.0000 s, 35830.6 rows/s
+  832443 B/op 64 random changes    n=   200 avg=  6.6014 p50=  6.0883 p95=  8.2942 p99=  9.4759 max= 88.9697 hash=0000000000000000
+wall time 1.3223 s incl. final drain 0.0000 s, 9680.4 rows/s
+       0 B/op deep keys            n=   500 avg=  0.0007 p50=  0.0004 p95=  0.0008 p99=  0.0018 max=  0.0755 hash=ba8953d7b02eee42
+   77909 B/op deep full            n=   500 avg=  1.1251 p50=  1.3041 p95=  2.2110 p99=  2.6659 max=  3.0259 hash=ce1325e64774d45a
+Verified two million index keys and 128 windows
+after writes + live verification 5.249s 212.98 MiB
+Verified two million index keys and 128 windows
+Verified two million index keys and 128 windows live and again after reopen
+
+MVStore 2.5.252 split=512 keys=48
+load 6.532s 208.79 MiB
+reopen + prepare 2.869s 208.79 MiB
+     528 B/op random id            n= 20000 avg=  0.0154 p50=  0.0054 p95=  0.0444 p99=  0.0780 max=  5.5784 hash=8f0ebbaa94618bff
+       0 B/op deep keys            n=   500 avg=  0.0005 p50=  0.0004 p95=  0.0007 p99=  0.0016 max=  0.0177 hash=55e6ca794bf86b61
+   80763 B/op deep full            n=   500 avg=  1.7057 p50=  1.8777 p95=  3.0860 p99=  3.4803 max= 24.7948 hash=da467005e06032e1
+  165800 B/op 64 hot changes       n=   200 avg=  2.3357 p50=  2.0224 p95=  3.3713 p99=  5.7644 max= 24.0532 hash=0000000000000000
+wall time 0.4717 s incl. final drain 0.0000 s, 27136.7 rows/s
+ 1442594 B/op 64 random changes    n=   200 avg=  8.7174 p50=  7.7224 p95= 13.4628 p99= 31.4122 max= 34.1530 hash=0000000000000000
+wall time 1.7453 s incl. final drain 0.0000 s, 7333.8 rows/s
+       0 B/op deep keys            n=   500 avg=  0.0005 p50=  0.0003 p95=  0.0006 p99=  0.0008 max=  0.0296 hash=ba8953d7b02eee42
+   98749 B/op deep full            n=   500 avg=  1.7695 p50=  1.8376 p95=  3.2755 p99=  5.1306 max= 22.2682 hash=ce1325e64774d45a
+Verified two million index keys and 128 windows
+after writes + live verification 8.231s 256.54 MiB
+Verified two million index keys and 128 windows
+Verified two million index keys and 128 windows live and again after reopen
+
+SQLite 3.55.0
+load 5.471s 188.54 MiB
+reopen + prepare 0.529s 188.54 MiB
+      37 B/op random id            n= 20000 avg=  0.0094 p50=  0.0085 p95=  0.0123 p99=  0.0349 max=  1.0454 hash=8f0ebbaa94618bff
+       0 B/op deep keys            n=   500 avg=  0.0008 p50=  0.0007 p95=  0.0010 p99=  0.0017 max=  0.0288 hash=55e6ca794bf86b61
+   10829 B/op deep full            n=   500 avg=  0.5652 p50=  0.5797 p95=  1.0478 p99=  2.0271 max=  2.4082 hash=da467005e06032e1
+background completed 2 + final check, max sampled WAL 0.46 MiB
+   32976 B/op 64 hot changes       n=   200 avg=  1.6585 p50=  1.4856 p95=  2.6661 p99=  3.4381 max= 12.0510 hash=0000000000000000
+background completed 20 + final check, max sampled WAL 4.71 MiB
+wall time 0.3361 s incl. final drain 0.0008 s, 38084.5 rows/s
+   34389 B/op 64 random changes    n=   200 avg=  4.4311 p50=  4.0109 p95=  5.6519 p99= 18.0143 max= 45.2952 hash=0000000000000000
+background completed 20 + final check, max sampled WAL 50.77 MiB
+wall time 0.9932 s incl. final drain 0.1053 s, 12887.3 rows/s
+       0 B/op deep keys            n=   500 avg=  0.0004 p50=  0.0004 p95=  0.0006 p99=  0.0008 max=  0.0289 hash=ba8953d7b02eee42
+   10368 B/op deep full            n=   500 avg=  0.6009 p50=  0.6460 p95=  1.1217 p99=  1.5810 max=  2.6123 hash=ce1325e64774d45a
+Verified two million index keys and 128 windows
+after writes + live verification 3.142s 188.71 MiB
+Verified two million index keys and 128 windows
+Verified two million index keys and 128 windows live and again after reopen
+
+37845 B/op scroll baseline      n=  2000 avg=  0.9143 p50=  0.9294 p95=  1.7212 p99=  2.2862 max= 14.0483 hash=c3593ba31c410982
+Lookups per window 54.0
+     215 B/op scroll reuse         n=  2000 avg=  0.0142 p50=  0.0120 p95=  0.0226 p99=  0.0490 max=  0.4060 hash=c3593ba31c410982
+Lookups per window 9.0
+      16 B/op scroll reuse         n=  2000 avg=  0.0161 p50=  0.0100 p95=  0.0216 p99=  0.0445 max=  7.7090 hash=c3593ba31c410982
+Lookups per window 9.0
+       0 B/op scroll baseline      n=  2000 avg=  0.0239 p50=  0.0209 p95=  0.0359 p99=  0.0993 max=  0.5691 hash=c3593ba31c410982
+Lookups per window 54.0
+  141088 B/op jump baseline        n=  2000 avg=  1.2172 p50=  0.7620 p95=  3.6594 p99=  5.8541 max= 52.6579 hash=e17b844841b71b2d
+Lookups per window 54.0
+   94540 B/op jump reuse           n=  2000 avg=  0.5101 p50=  0.3915 p95=  1.1165 p99=  1.9839 max= 16.0784 hash=e17b844841b71b2d
+Lookups per window 54.0
+  103244 B/op jump reuse           n=  2000 avg=  0.4806 p50=  0.3645 p95=  1.0004 p99=  1.4693 max= 13.4947 hash=e17b844841b71b2d
+Lookups per window 54.0
+  101954 B/op jump baseline        n=  2000 avg=  0.4850 p50=  0.3718 p95=  1.0155 p99=  1.6177 max= 13.3854 hash=e17b844841b71b2d
+Lookups per window 54.0

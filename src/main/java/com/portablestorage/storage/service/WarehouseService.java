@@ -2,6 +2,7 @@ package com.portablestorage.storage.service;
 
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -10,8 +11,7 @@ import java.util.function.Supplier;
 
 import com.portablestorage.component.PlayerWarehouse;
 import com.portablestorage.storage.key.WarehouseStackKey;
-import com.portablestorage.storage.sync.WarehouseSyncService;
-import com.portablestorage.storage.world.PortablestorageSavedData;
+import com.portablestorage.storage.world.WorldDirectory;
 
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -22,8 +22,8 @@ public final class WarehouseService {
     private WarehouseService() {
     }
 
-    public static PortablestorageSavedData data(MinecraftServer server) {
-        return server.overworld().getDataStorage().computeIfAbsent(PortablestorageSavedData.TYPE);
+    public static WorldDirectory data(MinecraftServer server) {
+        return WorldDirectory.get(server);
     }
 
     public static PlayerWarehouse get(MinecraftServer server, UUID uuid) {
@@ -67,12 +67,38 @@ public final class WarehouseService {
         data(server).markWarehouseDirty(uuid, reason);
     }
 
+    /**
+     * 提交一次仓库变更：标记存档脏 + 排队一次同步。
+     *
+     * <p>同步不是同步发送，而是排到本 tick 末尾统一发送（见 {@link #flushSync}）。
+     * 一次用户操作往往会触发多次 commit（物品/经验/工具槽/升级），排队后合并成一个包，
+     * 既减少流量，也保证发送的是操作的最终状态而不是中间状态。
+     */
     public static void commit(MinecraftServer server, UUID uuid, String reason) {
         if (server == null || uuid == null) {
             return;
         }
         markDirty(server, uuid, reason);
         sync(server, uuid);
+        syncSharedPeers(server, uuid);
+    }
+
+    /**
+     * 共享仓库变更时，通知共享组内其它在线玩家。
+     *
+     * <p>客户端看到的是“共享组合并视图”，所以 A 改动共享仓库后，B 也必须收到更新；
+     * 旧实现只同步操作者自己，B 需要自己再操作一次才能看到 A 的变化。
+     * 未参与共享（组内只有自己）时这里几乎零成本：只做一次身份比较。
+     */
+    private static void syncSharedPeers(MinecraftServer server, UUID changedUuid) {
+        var changed = data(server).getWarehouse(changedUuid);
+        if (changed == null) {
+            return;
+        }
+        for (PlayerWarehouse viewer : changed.getSharedGroupWarehouses()) {
+            if (viewer != changed && server.getPlayerList().getPlayer(viewer.getOwnerUuid()) != null
+                    && viewer.getSharedGroupWarehouses().contains(changed)) sync(server, viewer.getOwnerUuid());
+        }
     }
 
     public static void commit(ServerPlayer player, String reason) {
@@ -136,42 +162,66 @@ public final class WarehouseService {
             return change.apply(WarehouseTransaction.noop());
         }
 
-        WarehouseTransaction transaction = WarehouseTransaction.capture(warehouse);
+        WarehouseTransaction transaction = WarehouseTransaction.begin(warehouse);
+        T result;
         try {
-            T result = change.apply(transaction);
-            if (transaction.isCommitted()) {
-                commit(player, reason);
-            } else {
-                transaction.rollback();
-            }
-            return result;
+            result = change.apply(transaction);
         } catch (RuntimeException | Error throwable) {
             transaction.rollback();
             throw throwable;
         }
+        if (transaction.isCommitted()) {
+            transaction.finish();
+            // Publication can fail after both inventories have changed. Never undo just the player side.
+            commit(player, reason);
+        } else {
+            transaction.rollback();
+        }
+        return result;
     }
 
+    /**
+     * 一次可回滚的仓库操作。
+     *
+     * <h2>为什么不再复制整表</h2>
+     * 旧实现每次事务都把共享组内每个仓库的整张表复制一份，成本与<b>仓库规模</b>成正比。
+     * 合成补料这类高频路径在大仓库上会明显卡顿——而绝大多数操作只改动几个 key。
+     *
+     * <h2>现在的做法</h2>
+     * 每个成员仓库记录一份“改动过的 key -> 首次改动前的值”的撤销日志，回滚时写回。
+     * 成本只与<b>本次改动量</b>成正比，与仓库里有多少物品无关。
+     *
+     * <p>日志条目数天然不超过仓库的 key 数（同一个 key 只记一次），所以最坏情况也只是
+     * 回到旧实现的量级，不会更差。
+     */
     public static final class WarehouseTransaction {
-        private final Map<PlayerWarehouse, Map<WarehouseStackKey, Long>> storageSnapshot;
+        /** 参与本次事务的成员仓库。 */
+        private final List<PlayerWarehouse> members;
         private boolean committed;
-        private boolean rolledBack;
+        private boolean finished;
+        private Runnable restorePlayer;
 
-        private WarehouseTransaction(Map<PlayerWarehouse, Map<WarehouseStackKey, Long>> storageSnapshot) {
-            this.storageSnapshot = storageSnapshot;
+        public void onRollback(Runnable restore) {
+            if (finished || restorePlayer != null) throw new IllegalStateException("Invalid rollback registration");
+            restorePlayer = java.util.Objects.requireNonNull(restore);
         }
 
-        private static WarehouseTransaction capture(PlayerWarehouse warehouse) {
-            Map<PlayerWarehouse, Map<WarehouseStackKey, Long>> snapshot = new LinkedHashMap<>();
-            if (warehouse != null) {
-                for (PlayerWarehouse member : warehouse.getSharedGroupWarehouses()) {
-                    snapshot.put(member, member.unifiedStorageSnapshot());
-                }
+        private WarehouseTransaction(List<PlayerWarehouse> members) {
+            this.members = members;
+        }
+
+        private static WarehouseTransaction begin(PlayerWarehouse warehouse) {
+            List<PlayerWarehouse> members = warehouse == null
+                    ? List.of()
+                    : warehouse.getSharedGroupWarehouses();
+            for (PlayerWarehouse member : members) {
+                member.beginUndoLog();
             }
-            return new WarehouseTransaction(snapshot);
+            return new WarehouseTransaction(members);
         }
 
         private static WarehouseTransaction noop() {
-            return new WarehouseTransaction(Map.of());
+            return new WarehouseTransaction(List.of());
         }
 
         public void commit() {
@@ -182,14 +232,28 @@ public final class WarehouseService {
             return committed;
         }
 
+        /**
+         * 正常结束事务：停止录制并丢弃撤销日志。
+         *
+         * <p>必须调用，否则录制会一直挂着，后续无关操作也会被记进一份永远不会用的日志。
+         */
+        private void finish() {
+            if (finished) return;
+            finished = true;
+            for (PlayerWarehouse member : members) {
+                member.endUndoLog(false);
+            }
+        }
+
         public void rollback() {
-            if (rolledBack) {
+            if (finished) {
                 return;
             }
-            rolledBack = true;
-            for (Map.Entry<PlayerWarehouse, Map<WarehouseStackKey, Long>> entry : storageSnapshot.entrySet()) {
-                entry.getKey().restoreUnifiedStorageSnapshot(entry.getValue());
+            finished = true;
+            for (PlayerWarehouse member : members) {
+                member.endUndoLog(true);
             }
+            if (restorePlayer != null) restorePlayer.run();
         }
     }
 
@@ -213,8 +277,25 @@ public final class WarehouseService {
     }
 
     public static void sync(MinecraftServer server, UUID uuid) {
-        WarehouseSyncService.sync(server, uuid);
+        // 按需同步：只重算并推送“客户端当前能看见的那一窗”，不再推整座仓库。
+        // 窗口之外的变化不产生任何流量 —— 这正是仓库规模不再影响同步成本的原因。
+        com.portablestorage.storage.sync.WarehouseWindowService.requestWindow(uuid);
     }
+
+    /**
+     * 强制重新推送窗口（加入游戏、重登、或客户端主动请求时使用）。
+     *
+     * <p>与 {@link #sync} 的区别只是跳过“内容没变就不发”的判断。
+     */
+    public static void syncFull(MinecraftServer server, UUID uuid) {
+        if (uuid == null) {
+            return;
+        }
+        // 让指纹失效，下一次推送必定发生。
+        com.portablestorage.storage.sync.WarehouseWindowService.invalidate(uuid);
+        com.portablestorage.storage.sync.WarehouseWindowService.requestWindow(uuid);
+    }
+
 
     public static void sync(ServerPlayer player) {
         if (player == null) {
@@ -226,8 +307,21 @@ public final class WarehouseService {
         }
     }
 
-    public static void syncAll(MinecraftServer server) {
-        WarehouseSyncService.syncAll(server);
+    public static void syncFull(ServerPlayer player) {
+        if (player == null) {
+            return;
+        }
+        MinecraftServer server = serverOf(player);
+        if (server != null) {
+            syncFull(server, player.getUUID());
+        }
+    }
+
+    /** 一个 tick 内所有待发送的同步在这里统一发出（合并重复 commit）。 */
+    public static void flushSync(MinecraftServer server) {
+        data(server).tick();
+        // 同 tick 内的多次触发合并成一次窗口推送。
+        com.portablestorage.storage.sync.WarehouseWindowService.flush(server);
     }
 
     private static MinecraftServer serverOf(ServerPlayer player) {
