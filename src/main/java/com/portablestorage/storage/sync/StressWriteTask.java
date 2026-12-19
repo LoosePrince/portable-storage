@@ -57,6 +57,9 @@ public final class StressWriteTask {
         /** 生成迭代器：由 StressGeneratorItem 驱动，内部持有 Random 与循环位置。 */
         private final java.util.Iterator<ItemStack> source;
         private int done;
+        private ItemStack pending;
+        private long remaining;
+        private long finalSequence = -1;
         private final long startedAtNanos;
         private long lastProgressNanos;
         private int lastReportedPercent = -1;
@@ -187,6 +190,12 @@ public final class StressWriteTask {
                 abort(job, server);
                 continue;
             }
+            if (warehouse.ledger() != null && !warehouse.ledger().world().ready()) {
+                abort(job,server);
+                player.sendSystemMessage(Component.translatable("item.portablestorage.debug.stress.failed", job.done)
+                        .withStyle(ChatFormatting.RED));
+                continue;
+            }
             if (!advance(job, player, warehouse)) {
                 JOBS.remove(job.playerUuid);
             }
@@ -230,15 +239,29 @@ public final class StressWriteTask {
         // 否则每 tick 都会让下一次窗口推送重建并排序整座仓库 ——
         // 写 75 秒就是上千次 100 万条的重排，这才是“写完就卡死”的真正原因。
         warehouse.batchChanges(() -> {
-            while (job.done < job.total && System.nanoTime() < deadline && job.source.hasNext()) {
-                ItemStack stack = job.source.next();
-                warehouse.insertItemToUnified(stack, stack.getCount(), false);
+            while (job.done < job.total && System.nanoTime() < deadline) {
+                if (job.pending == null) {
+                    job.pending = job.source.next();
+                    job.remaining = job.pending.getCount();
+                }
+                job.remaining -= warehouse.insertItemToUnified(job.pending, job.remaining, false);
+                if (job.remaining != 0) break;
+                job.pending = null;
                 job.done++;
             }
         });
 
         reportProgress(player, job);
         if (job.done >= job.total) {
+            if (warehouse.ledger() != null) {
+                var world = warehouse.ledger().world();
+                if (job.finalSequence < 0) {
+                    world.flush(false);
+                    if (world.hasPendingChanges()) return true;
+                    job.finalSequence = world.submitted();
+                }
+                if (world.engine().durableSequence() < job.finalSequence) return true;
+            }
             long elapsedMs = (System.nanoTime() - job.startedAtNanos) / 1_000_000L;
             // 结束版本折叠：一次性推进版本号并通知 —— 此后窗口推送才会重新排序，
             // 也只排这一次（而不是每 tick 都排）。

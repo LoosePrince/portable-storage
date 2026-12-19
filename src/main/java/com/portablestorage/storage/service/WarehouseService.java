@@ -11,7 +11,7 @@ import java.util.function.Supplier;
 
 import com.portablestorage.component.PlayerWarehouse;
 import com.portablestorage.storage.key.WarehouseStackKey;
-import com.portablestorage.storage.world.PortablestorageSavedData;
+import com.portablestorage.storage.world.WorldDirectory;
 
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -22,8 +22,8 @@ public final class WarehouseService {
     private WarehouseService() {
     }
 
-    public static PortablestorageSavedData data(MinecraftServer server) {
-        return server.overworld().getDataStorage().computeIfAbsent(PortablestorageSavedData.TYPE);
+    public static WorldDirectory data(MinecraftServer server) {
+        return WorldDirectory.get(server);
     }
 
     public static PlayerWarehouse get(MinecraftServer server, UUID uuid) {
@@ -95,36 +95,9 @@ public final class WarehouseService {
         if (changed == null) {
             return;
         }
-        UUID changedBarrelOwner = changed.getBarrelOwnerUuid();
-        // 未参与共享：不需要扫描任何人。
-        if (changedBarrelOwner == null) {
-            boolean providesToAnyone = false;
-            for (PlayerWarehouse candidate : data(server).getAllWarehouses()) {
-                if (candidate != changed && changedUuid.equals(candidate.getBarrelOwnerUuid())) {
-                    providesToAnyone = true;
-                    break;
-                }
-            }
-            if (!providesToAnyone) {
-                return;
-            }
-        }
-        for (PlayerWarehouse candidate : data(server).getAllWarehouses()) {
-            if (candidate == changed) {
-                continue;
-            }
-            // 只有存在共享关系时才需要进一步确认（避免为每个玩家都构建共享组）。
-            boolean related = changedUuid.equals(candidate.getBarrelOwnerUuid())
-                    || (changedBarrelOwner != null && changedBarrelOwner.equals(candidate.getOwnerUuid()));
-            if (!related) {
-                continue;
-            }
-            for (PlayerWarehouse member : candidate.getSharedGroupWarehouses()) {
-                if (member == changed) {
-                    sync(server, candidate.getOwnerUuid());
-                    break;
-                }
-            }
+        for (PlayerWarehouse viewer : changed.getSharedGroupWarehouses()) {
+            if (viewer != changed && server.getPlayerList().getPlayer(viewer.getOwnerUuid()) != null
+                    && viewer.getSharedGroupWarehouses().contains(changed)) sync(server, viewer.getOwnerUuid());
         }
     }
 
@@ -190,19 +163,21 @@ public final class WarehouseService {
         }
 
         WarehouseTransaction transaction = WarehouseTransaction.begin(warehouse);
+        T result;
         try {
-            T result = change.apply(transaction);
-            if (transaction.isCommitted()) {
-                transaction.finish();
-                commit(player, reason);
-            } else {
-                transaction.rollback();
-            }
-            return result;
+            result = change.apply(transaction);
         } catch (RuntimeException | Error throwable) {
             transaction.rollback();
             throw throwable;
         }
+        if (transaction.isCommitted()) {
+            transaction.finish();
+            // Publication can fail after both inventories have changed. Never undo just the player side.
+            commit(player, reason);
+        } else {
+            transaction.rollback();
+        }
+        return result;
     }
 
     /**
@@ -223,7 +198,13 @@ public final class WarehouseService {
         /** 参与本次事务的成员仓库。 */
         private final List<PlayerWarehouse> members;
         private boolean committed;
-        private boolean rolledBack;
+        private boolean finished;
+        private Runnable restorePlayer;
+
+        public void onRollback(Runnable restore) {
+            if (finished || restorePlayer != null) throw new IllegalStateException("Invalid rollback registration");
+            restorePlayer = java.util.Objects.requireNonNull(restore);
+        }
 
         private WarehouseTransaction(List<PlayerWarehouse> members) {
             this.members = members;
@@ -257,19 +238,22 @@ public final class WarehouseService {
          * <p>必须调用，否则录制会一直挂着，后续无关操作也会被记进一份永远不会用的日志。
          */
         private void finish() {
+            if (finished) return;
+            finished = true;
             for (PlayerWarehouse member : members) {
                 member.endUndoLog(false);
             }
         }
 
         public void rollback() {
-            if (rolledBack) {
+            if (finished) {
                 return;
             }
-            rolledBack = true;
+            finished = true;
             for (PlayerWarehouse member : members) {
                 member.endUndoLog(true);
             }
+            if (restorePlayer != null) restorePlayer.run();
         }
     }
 
@@ -303,7 +287,7 @@ public final class WarehouseService {
      *
      * <p>与 {@link #sync} 的区别只是跳过“内容没变就不发”的判断。
      */
-public static void syncFull(MinecraftServer server, UUID uuid) {
+    public static void syncFull(MinecraftServer server, UUID uuid) {
         if (uuid == null) {
             return;
         }
@@ -335,6 +319,7 @@ public static void syncFull(MinecraftServer server, UUID uuid) {
 
     /** 一个 tick 内所有待发送的同步在这里统一发出（合并重复 commit）。 */
     public static void flushSync(MinecraftServer server) {
+        data(server).tick();
         // 同 tick 内的多次触发合并成一次窗口推送。
         com.portablestorage.storage.sync.WarehouseWindowService.flush(server);
     }

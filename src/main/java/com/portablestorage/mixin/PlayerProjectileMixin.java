@@ -43,45 +43,23 @@ public abstract class PlayerProjectileMixin {
         if (weapon.getItem() instanceof BowItem || weapon.getItem() instanceof CrossbowItem) {
             PlayerWarehouse warehouse = ModComponents.getWarehouse(((ServerLevel) player.level()).getServer(),
                     player.getUUID());
-            if (warehouse != null && warehouse.isEnabled()) {
-                List<WarehouseEntry> storage = warehouse.getStorageList();
+            if (warehouse != null && warehouse.isEnabled() && warehouse.writable()) {
                 ItemStack matched = null;
-
-                for (WarehouseEntry entry : storage) {
-                    ItemStack stack = entry.getItemStack();
-                    if (weapon.getItem() instanceof BowItem && isArrow(stack)) {
-                        if (stack.is(Items.ARROW)) {
-                            matched = stack.copyWithCount(1);
-                            break;
-                        }
-                        if (matched == null)
-                            matched = stack.copyWithCount(1);
-                    } else if (weapon.getItem() instanceof CrossbowItem && isCrossbowAmmo(stack)) {
-                        if (stack.is(Items.ARROW)) {
-                            matched = stack.copyWithCount(1);
-                            break;
-                        }
-                        if (matched == null)
-                            matched = stack.copyWithCount(1);
-                    }
+                var types = weapon.getItem() instanceof CrossbowItem
+                        ? List.of(Items.ARROW, Items.SPECTRAL_ARROW, Items.TIPPED_ARROW, Items.FIREWORK_ROCKET)
+                        : List.of(Items.ARROW, Items.SPECTRAL_ARROW, Items.TIPPED_ARROW);
+                for (var type : types) {
+                    var entry = warehouse.firstOfItem(type, false);
+                    if (entry != null) { matched = entry.getItemStack().copyWithCount(1); break; }
                 }
-
                 if (matched != null) {
                     cir.setReturnValue(matched);
                     if (player instanceof ServerPlayer serverPlayer) {
-                        WarehouseAmmoBridge.remember(serverPlayer, weapon, matched);
+                        WarehouseAmmoBridge.remember(serverPlayer, matched);
                     }
                 }
             }
         }
     }
 
-    private boolean isArrow(ItemStack stack) {
-        return !stack.isEmpty()
-                && (stack.is(Items.ARROW) || stack.is(Items.TIPPED_ARROW) || stack.is(Items.SPECTRAL_ARROW));
-    }
-
-    private boolean isCrossbowAmmo(ItemStack stack) {
-        return !stack.isEmpty() && (isArrow(stack) || stack.is(Items.FIREWORK_ROCKET));
-    }
 }

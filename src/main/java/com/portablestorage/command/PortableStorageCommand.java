@@ -150,7 +150,10 @@ public class PortableStorageCommand {
         final long[] totalFluids = { 0 };
 
         // 统计物品
-        for (WarehouseEntry entry : warehouse.getStorageList()) {
+        if (warehouse.ledger() != null) {
+            itemTypes[0] = warehouse.ledger().size();
+            totalItems[0] = warehouse.ledger().total();
+        } else for (WarehouseEntry entry : warehouse.getStorageList()) {
             itemTypes[0]++;
             totalItems[0] += entry.getCount();
         }
@@ -202,6 +205,10 @@ public class PortableStorageCommand {
         }
 
         PlayerWarehouse warehouse = WarehouseService.get(player);
+        if (!warehouse.writable()) {
+            context.getSource().sendFailure(Component.translatable("command.portablestorage.warehouse_unavailable"));
+            return 0;
+        }
         if (!warehouse.isEnabled()) {
             context.getSource().sendFailure(
                     Component.translatable("command.portablestorage.upgrade.not_enabled", player.getScoreboardName()));
@@ -442,70 +449,20 @@ public class PortableStorageCommand {
                 }
 
                 // 检查仓库是否为空
-                if (warehouse.isEmpty()) {
+                if (warehouse.ledger() != null ? warehouse.ledger().size() == 0 : warehouse.isEmpty()) {
                     DROP_TASKS.remove(playerUuid);
                     player.sendSystemMessage(Component.translatable("command.portablestorage.drop.completed"));
                     continue;
                 }
 
-                // 获取排序后的条目列表
-                List<WarehouseEntry> entries = warehouse.getSortedEntries();
-                if (entries.isEmpty()) {
-                    DROP_TASKS.remove(playerUuid);
-                    player.sendSystemMessage(Component.translatable("command.portablestorage.drop.completed"));
-                    continue;
-                }
-
-                // 查找第一个可丢出的物品（跳过虚拟物品和折叠项）
-                WarehouseEntry targetEntry = null;
-                int targetIndex = 0;
-                for (int i = 0; i < entries.size(); i++) {
-                    WarehouseEntry entry2 = entries.get(i);
-                    ItemStack itemStack = entry2.getItemStack();
-
-                    // 跳过虚拟物品（流体、经验等）
-                    if (itemStack.is(com.portablestorage.item.ModItems.BOTTLED_EXPERIENCE) ||
-                            itemStack.is(com.portablestorage.item.ModItems.VIRTUAL_LAVA) ||
-                            itemStack.is(com.portablestorage.item.ModItems.VIRTUAL_WATER) ||
-                            itemStack.is(com.portablestorage.item.ModItems.VIRTUAL_MILK)) {
-                        continue;
-                    }
-
-                    // 检查是否为折叠项
-                    net.minecraft.world.item.component.CustomData customData = itemStack
-                            .get(net.minecraft.core.component.DataComponents.CUSTOM_DATA);
-                    boolean isCollapsed = customData != null && customData.copyTag()
-                            .getBoolean(com.portablestorage.util.WarehouseConstants.SMART_COLLAPSE_TAG)
-                            .orElse(false);
-                    if (isCollapsed) {
-                        continue;
-                    }
-
-                    // 找到可丢出的物品
-                    targetEntry = entry2;
-                    targetIndex = i;
-                    break;
-                }
-
-                if (targetEntry == null) {
-                    // 没有可丢出的物品，4 tick 后重试
-                    DROP_TASKS.put(playerUuid, serverTickCounter + 4);
-                    continue;
-                }
-
-                // 计算要丢出的数量（1组）
-                int maxStackSize = targetEntry.getItemStack().getMaxStackSize();
-                long availableCount = warehouse.getRealCount(targetIndex); // 获取该槽位的实际数量
-                int toDrop = (int) Math.min(maxStackSize, Math.min(availableCount, Integer.MAX_VALUE));
-
-                if (toDrop > 0) {
-                    final int dropSlotIndex = targetIndex;
-                    final int dropAmount = toDrop;
-                    ItemStack dropped = WarehouseService.commitIfWarehouseChanged(player, warehouse,
-                            "command_drop_task", () -> WarehouseManager.removeItem(warehouse, dropSlotIndex, dropAmount, true));
-                    if (!dropped.isEmpty()) {
-                        // 丢出物品
-                        player.drop(dropped, true, net.minecraft.util.Prediction.PREDICTED);
+                WarehouseEntry target = warehouse.firstMatchingItem(stack -> !WarehouseManager.isVirtualFluid(stack.getItem())
+                        && !stack.is(com.portablestorage.item.ModItems.BOTTLED_EXPERIENCE), false);
+                if (target != null) {
+                    var item = target.getItemStack();
+                    int count = (int)warehouse.extractItemFromUnified(item, item.getMaxStackSize(), false);
+                    if (count > 0) {
+                        WarehouseService.commit(player, "command_drop_task");
+                        player.drop(item.copyWithCount(count), true, net.minecraft.util.Prediction.PREDICTED);
                     }
                 }
 

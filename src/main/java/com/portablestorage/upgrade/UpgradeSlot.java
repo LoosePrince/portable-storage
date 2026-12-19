@@ -58,7 +58,7 @@ public class UpgradeSlot extends Slot {
     @Override
     public boolean mayPlace(ItemStack stack) {
         UpgradeType type = getUpgradeType();
-        return type != null && type.isItemValid(stack);
+        return warehouse.writable() && type != null && type.isItemValid(stack);
     }
 
     @Override
@@ -69,6 +69,6 @@ public class UpgradeSlot extends Slot {
 
     @Override
     public boolean mayPickup(Player player) {
-        return true;
+        return warehouse.writable();
     }
 }

@@ -18,6 +18,47 @@ import net.minecraft.nbt.CompoundTag;
 
 class UnifiedWarehouseStorageContractTest {
     @Test
+    void committedChildStillRollsBackWithParent() {
+        var notifications = new AtomicInteger();
+        var storage = new UnifiedWarehouseStorage(ignored -> notifications.incrementAndGet());
+        var first = new TestWarehouseKey("fluid", "a");
+        var second = new TestWarehouseKey("fluid", "b");
+        storage.replaceAll(Map.of(first, 4L), Map.of(first, 37L));
+        storage.clearDirty();
+        var slots = storage.getSlotIndexSnapshot();
+        var outer = storage.openSavepoint();
+        storage.extract(first, 1, false);
+        var child = storage.openSavepoint();
+        storage.extract(first, 3, false);
+        storage.insert(second, 20, false);
+        assertFalse(storage.releaseSavepoint(child));
+        var sibling = storage.openSavepoint();
+        storage.clear();
+        sibling.run();
+        assertTrue(storage.releaseSavepoint(sibling));
+        assertEquals(Map.of(second, 20L), storage.snapshot());
+        outer.run();
+        assertTrue(storage.releaseSavepoint(outer));
+        assertEquals(slots, storage.getSlotIndexSnapshot());
+        assertEquals(Map.of(first, 4L), storage.snapshot());
+        assertEquals(37, storage.getLastTouched(first));
+        assertEquals(1, storage.getLastModified());
+        assertFalse(storage.isDirty());
+        assertEquals(1, notifications.get());
+    }
+
+    @Test
+    void insertAndSimulationRespectRemainingLongCapacity() {
+        var storage = new UnifiedWarehouseStorage(null);
+        var key = new TestWarehouseKey("item", "a");
+        storage.insert(key, Long.MAX_VALUE - 1, false);
+        assertEquals(1, storage.insert(key, 10, true));
+        assertEquals(1, storage.insert(key, 10, false));
+        assertEquals(0, storage.insert(key, 10, false));
+        assertEquals(Long.MAX_VALUE, storage.getAmount(key));
+    }
+
+    @Test
     void insertAndExtractKeepVisibleAmountsAndRevisionContract() {
         AtomicInteger changed = new AtomicInteger();
         UnifiedWarehouseStorage storage = new UnifiedWarehouseStorage(__ -> changed.incrementAndGet());

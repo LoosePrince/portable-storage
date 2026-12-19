@@ -42,7 +42,7 @@ public record S2CWarehouseWindowPayload(
         WarehouseClientState state) implements CustomPacketPayload {
 
     public static final Type<S2CWarehouseWindowPayload> TYPE =
-            new Type<>(PortableStorage.id("warehouse_window"));
+            new Type<>(PortableStorage.id("v3/warehouse_window"));
 
     public static final StreamCodec<FriendlyByteBuf, S2CWarehouseWindowPayload> CODEC =
             StreamCodec.of(S2CWarehouseWindowPayload::encode, S2CWarehouseWindowPayload::decode);
@@ -72,12 +72,14 @@ public record S2CWarehouseWindowPayload(
         int visibleRows = buf.readVarInt();
         WarehouseClientState state = buf.readBoolean() ? WarehouseClientState.read(buf) : null;
         int count = buf.readVarInt();
-        List<WarehouseWireCodec.Record> entries = new ArrayList<>(Math.min(count, 512));
+        if (count < 0 || count > 108 || count > totalEntries || windowStart < 0 || scrollOffset < 0
+                || windowStart != 9L * scrollOffset || visibleRows < 1 || visibleRows > 12 || count > visibleRows * 9)
+            throw new IllegalArgumentException("Invalid warehouse window");
+        List<WarehouseWireCodec.Record> entries = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             WarehouseWireCodec.Record record = WarehouseWireCodec.readRecord(buf);
-            if (record != null) {
-                entries.add(record);
-            }
+            if (record == null) throw new IllegalArgumentException("Unrecognized warehouse row");
+            entries.add(record);
         }
         return new S2CWarehouseWindowPayload(windowStart, generation, entries, totalEntries, scrollOffset,
                 visibleRows, state);

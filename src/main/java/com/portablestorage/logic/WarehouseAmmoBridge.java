@@ -1,43 +1,33 @@
 package com.portablestorage.logic;
 
-import java.util.HashMap;
-import java.util.Map;
-import java.util.UUID;
-
+import com.portablestorage.storage.service.WarehouseService;
+import java.util.*;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 
+/** A getProjectile probe may never be drawn. Track only its exact, transient stack. */
 public final class WarehouseAmmoBridge {
-    private static final Map<AmmoUseKey, ItemStack> PENDING = new HashMap<>();
+    private static final Map<ItemStack,UUID> VIRTUAL = Collections.synchronizedMap(new WeakHashMap<>());
 
-    private WarehouseAmmoBridge() {
+    private WarehouseAmmoBridge() {}
+
+    public static void remember(ServerPlayer player, ItemStack ammo) {
+        if (!ammo.isEmpty()) VIRTUAL.put(ammo, player.getUUID());
     }
 
-    public static void remember(ServerPlayer player, ItemStack weapon, ItemStack ammo) {
-        if (player == null || weapon.isEmpty() || ammo.isEmpty()) {
-            return;
-        }
-        PENDING.put(AmmoUseKey.of(player, weapon), ammo.copyWithCount(1));
-    }
-
-    public static ItemStack consume(ServerPlayer player, ItemStack weapon) {
-        if (player == null || weapon.isEmpty()) {
-            return ItemStack.EMPTY;
-        }
-        ItemStack ammo = PENDING.remove(AmmoUseKey.of(player, weapon));
-        return ammo == null ? ItemStack.EMPTY : ammo;
-    }
-
-    public static void clear(ServerPlayer player, ItemStack weapon) {
-        if (player == null || weapon.isEmpty()) {
-            return;
-        }
-        PENDING.remove(AmmoUseKey.of(player, weapon));
-    }
-
-    private record AmmoUseKey(UUID playerUuid, int weaponIdentity) {
-        private static AmmoUseKey of(ServerPlayer player, ItemStack weapon) {
-            return new AmmoUseKey(player.getUUID(), System.identityHashCode(weapon));
-        }
+    /** Called after vanilla computes ammo use, before the caller receives any projectiles. */
+    public static boolean acceptDraw(ServerPlayer player, ItemStack ammo, List<ItemStack> projectiles) {
+        UUID owner = VIRTUAL.get(ammo);
+        if (owner == null) return true;
+        if (!owner.equals(player.getUUID()) || projectiles.isEmpty()) return false;
+        var warehouse = WarehouseService.get(player);
+        if (warehouse == null || !warehouse.isEnabled() || !warehouse.writable()) return false;
+        // Infinity and other no-consumption effects leave the virtual stack intact.
+        if (!ammo.isEmpty()) return warehouse.getStoredItemAmount(ammo) > 0;
+        VIRTUAL.remove(ammo);
+        ItemStack drawn = projectiles.getFirst();
+        if (drawn.isEmpty()) return false;
+        return WarehouseService.commitIfWarehouseChanged(player, warehouse, "warehouse_ammo.draw",
+                () -> warehouse.extractItemFromUnified(drawn, 1, false) == 1);
     }
 }

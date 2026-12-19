@@ -49,16 +49,7 @@ public final class WarehouseWindowService {
     private static final Map<UUID, WindowFingerprint> LAST_SENT = new HashMap<>();
     /** 本 tick 需要重算窗口的玩家。 */
     private static final Map<UUID, Boolean> PENDING_WINDOWS = new LinkedHashMap<>();
-    /**
-     * 单个窗口包的字节预算。
-     *
-     * <p>原版自定义载荷的单包硬上限是 1 MiB。窗口通常只有几十条普通物品（约几十 KB），
-     * 但调试档位会生成单条几十 KB 的“超大 NBT”物品 —— 54 条叠在一起就可能超过 1 MiB，
-     * 导致发包直接抛异常、这一窗永远发不出去。因此发送前按估算字节数截断：
-     * 玩家少看到几格，但不会整窗同步失败。
-     */
     private static final int MAX_WINDOW_BYTES = 768 * 1024;
-    /** 单条记录超过这个大小说明它自己就接近单包上限，只能跳过（否则整包超限）。 */
     private static final int MAX_SINGLE_RECORD_BYTES = 512 * 1024;
 
     private WarehouseWindowService() {
@@ -67,7 +58,13 @@ public final class WarehouseWindowService {
     /** 一次已发送窗口的指纹，用于判断“是否需要再发”。 */
     /** 上一次已发送窗口的特征，用于判断“这次是否需要再发”。 */
     private record WindowFingerprint(int totalEntries, int scrollOffset, int visibleRows,
-            long stateHash, int entryHash) {
+            WarehouseClientState state, List<WarehouseWireCodec.Record> entries, Object menu, long generation) {
+    }
+
+    public static boolean accepts(ServerPlayer player, long generation) {
+        var sent = LAST_SENT.get(player.getUUID());
+        return sent != null && sent.menu == player.containerMenu && sent.generation == generation
+                && !player.hasDisconnected() && player.isAlive();
     }
 
     // ========== 触发 ==========
@@ -84,10 +81,12 @@ public final class WarehouseWindowService {
         if (uuid != null) {
             LAST_SENT.remove(uuid);
             PENDING_WINDOWS.remove(uuid);
+            WindowQuery.forget(uuid);
         }
     }
 
     public static void reset() {
+        WindowQuery.reset();
         LAST_SENT.clear();
         PENDING_WINDOWS.clear();
         nextGeneration = 1;
@@ -133,16 +132,22 @@ public final class WarehouseWindowService {
      * @param force 为 {@code true} 时忽略指纹比对，强制重发（例如客户端刚连上、主动请求）
      */
     public static void sendWindow(ServerPlayer player, PlayerWarehouse warehouse, boolean force) {
-        int visibleRows = warehouse.getVisibleRows();
-        int windowSize = warehouse.visibleWindowSize();
+        if (!ServerPlayNetworking.canSend(player,S2CWarehouseWindowPayload.TYPE)) return;
+        if (warehouse.ledger() != null) {
+            WindowQuery.request(player,warehouse,force);
+            return;
+        }
         int start = warehouse.visibleWindowStart();
-        int total = warehouse.getSortedEntries().size();
+        publish(player,warehouse,warehouse.visibleWindow(start,warehouse.visibleWindowSize()),
+                warehouse.totalDisplayEntries(),start,force);
+    }
 
-        List<WarehouseWireCodec.Record> records = toRecords(warehouse.visibleWindow(start, windowSize));
-        // 先按单包预算裁剪，再计算指纹：指纹必须描述“实际发出去的那一窗”，
-        // 否则裁剪掉的部分变化时客户端收不到更新。
-        boolean tooLarge = trimToPacketBudget(records);
-        int entryHash = hashEntries(records);
+    static void publish(ServerPlayer player, PlayerWarehouse warehouse, List<WarehouseEntry> entries,
+                        int total, int start, boolean force) {
+        int visibleRows = warehouse.getVisibleRows();
+        List<WarehouseWireCodec.Record> records = toRecords(entries);
+
+
         int scroll = warehouse.getScrollOffset();
         WindowFingerprint previous = LAST_SENT.get(player.getUUID());
 
@@ -150,63 +155,58 @@ public final class WarehouseWindowService {
         // 状态（经验/升级/偏好/收藏）的体积远大于一窗条目，只在真正变化时才附带，
         // 否则每次滚动都要多发一大块。
         WarehouseClientState state = WarehouseClientState.capture(warehouse);
-        long stateHash = state.hashCode();
-        boolean stateChanged = force || previous == null || previous.stateHash() != stateHash;
+        boolean stateChanged = force || previous == null || previous.menu != player.containerMenu
+                || !state.equals(previous.state());
 
         // 第二步：判断“整体是否需要发送”。
         boolean structureChanged = force || previous == null
                 || previous.totalEntries() != total
                 || previous.scrollOffset() != scroll
                 || previous.visibleRows() != visibleRows
-                || previous.entryHash() != entryHash;
+                || !previous.entries.equals(records);
         if (!structureChanged && !stateChanged) {
             return; // 内容、结构、状态都没变：不产生任何流量
         }
 
         long generation = nextGeneration++;
-        LAST_SENT.put(player.getUUID(),
-                new WindowFingerprint(total, scroll, visibleRows, stateHash, entryHash));
-
-        ServerPlayNetworking.send(player, new S2CWarehouseWindowPayload(
-                start, generation, records, total, scroll, visibleRows, stateChanged ? state : null));
-        WarehouseSyncStats.recordWindow(records.size(), estimateBytes(records));
-        if (tooLarge) {
-            PortableStorage.LOGGER.warn(
-                    "Warehouse window for {} was truncated to fit the packet budget ({} of {} entries sent)",
-                    player.getScoreboardName(), records.size(), windowSize);
-        }
+        var payload = new S2CWarehouseWindowPayload(start, generation, records, total, scroll, visibleRows,
+                stateChanged ? state : null);
+        var original = List.copyOf(records);
+        int bytes = fit(payload);
+        ServerPlayNetworking.send(player, payload);
+        if (warehouse.ledger() != null) warehouse.publishWindow(entries,total,start);
+        LAST_SENT.put(player.getUUID(),new WindowFingerprint(total,scroll,visibleRows,state,original,player.containerMenu,generation));
+        WarehouseSyncStats.recordWindow(records.size(), bytes);
     }
 
-    /**
-     * 按单包预算裁剪窗口记录，返回是否发生了裁剪。
-     *
-     * <p>单条就超过上限的记录直接跳过（它连自己都装不下）；其余按顺序装到预算为止。
-     * 这是“少显示几格”与“整窗永远发不出去（玩家看到空仓库）”之间的取舍。
-     *
-     * @param records 原地修改；调用方随后据此计算指纹与统计
-     */
-    private static boolean trimToPacketBudget(List<WarehouseWireCodec.Record> records) {
-        int used = 128; // 包头与状态字段的余量
-        List<WarehouseWireCodec.Record> kept = new ArrayList<>(records.size());
-        boolean trimmed = false;
-        for (WarehouseWireCodec.Record record : records) {
-            int size = WarehouseWireCodec.estimateBytes(record);
-            if (size > MAX_SINGLE_RECORD_BYTES) {
-                trimmed = true; // 单条超大：跳过，不中断后面
-                continue;
+    /** Preserve slot identity. A compact display stack is never used as the authoritative withdrawal key. */
+    public static int fit(S2CWarehouseWindowPayload payload) {
+        var buffer = new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer(4096));
+        try {
+            var rows = payload.entries();
+            S2CWarehouseWindowPayload.CODEC.encode(buffer, new S2CWarehouseWindowPayload(payload.windowStart(),
+                    payload.generation(), List.of(), payload.totalEntries(), payload.scrollOffset(), payload.visibleRows(), payload.state()));
+            // Row count fits a single VarInt byte for the maximum 108 visible slots.
+            int used = buffer.writerIndex();
+            for (int i = 0; i < rows.size(); i++) {
+                var row = rows.get(i);
+                buffer.clear();
+                WarehouseWireCodec.writeRecord(buffer,row);
+                int reserved = (rows.size() - i - 1) * 512;
+                if (buffer.writerIndex() > MAX_SINGLE_RECORD_BYTES || used + buffer.writerIndex() + reserved > MAX_WINDOW_BYTES) {
+                    var display = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.BARRIER);
+                    display.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                            net.minecraft.network.chat.Component.translatable("tooltip.portablestorage.large_row"));
+                    var fallback = new WarehouseWireCodec.Record(new ItemWarehouseKey(display),row.ordinal(),row.lastTouched(),row.amount(),row.pinned());
+                    rows.set(i,fallback);
+                    buffer.clear();
+                    WarehouseWireCodec.writeRecord(buffer,fallback);
+                }
+                used += buffer.writerIndex();
             }
-            if (used + size > MAX_WINDOW_BYTES) {
-                trimmed = true; // 预算用完：后面的条目下次滚动时再发
-                break;
-            }
-            used += size;
-            kept.add(record);
-        }
-        if (trimmed) {
-            records.clear();
-            records.addAll(kept);
-        }
-        return trimmed;
+            if (used > MAX_WINDOW_BYTES) throw new IllegalStateException("Oversized warehouse state");
+            return used;
+        } finally { buffer.release(); }
     }
 
     private static void sendWindow(ServerPlayer player, PlayerWarehouse warehouse) {
@@ -225,28 +225,9 @@ public final class WarehouseWindowService {
         return records;
     }
 
-    private static int estimateBytes(List<WarehouseWireCodec.Record> records) {
-        int total = 24;
-        for (WarehouseWireCodec.Record record : records) {
-            total += WarehouseWireCodec.estimateBytes(record);
-        }
-        return total;
-    }
-
-    /** 条目指纹：数量/序号/收藏任一变化都会改变它。 */
-    private static int hashEntries(List<WarehouseWireCodec.Record> records) {
-        int hash = 1;
-        for (WarehouseWireCodec.Record record : records) {
-            hash = 31 * hash + record.key().hashCode();
-            hash = 31 * hash + Long.hashCode(record.amount());
-            hash = 31 * hash + record.ordinal();
-            hash = 31 * hash + Boolean.hashCode(record.pinned());
-        }
-        return hash;
-    }
-
     /** 把服务器当前状态当作“没有发送过”，下次必定重发。 */
     public static void invalidate(UUID uuid) {
         LAST_SENT.remove(uuid);
+        WindowQuery.forget(uuid);
     }
 }

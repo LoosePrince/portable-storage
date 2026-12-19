@@ -40,6 +40,8 @@ public final class ClientWarehouseState {
     /** 是否已收到过至少一窗数据（调试与首次渲染判断用）。 */
     private static boolean windowReceived;
     private static boolean requestInFlight;
+    private static long requestedAt;
+    private static boolean warnedIncompatible;
     /** 最近一次已应用的窗口代号，用于丢弃乱序到达的旧窗口。 */
     private static long lastWindowGeneration = -1;
     /** 配置界面里修改过仓库偏好，等待本会话收到首个窗口后同步到仓库。 */
@@ -82,6 +84,9 @@ public final class ClientWarehouseState {
         return false;
     }
 
+    private static Object lastMenu;
+    public static long generation() { return lastWindowGeneration; }
+
     public static int receivedPages() {
         return (int) lastWindowGeneration;
     }
@@ -99,12 +104,12 @@ public final class ClientWarehouseState {
             return;
         }
         // 过期窗口：客户端操作过快时可能连续收到多次推送，只应用最新的。
-        if (payload.generation() < lastWindowGeneration) {
+        if (payload.generation() <= lastWindowGeneration) {
             return;
         }
         lastWindowGeneration = payload.generation();
 
-        ensureWarehouse(currentOwnerUuid);
+        ensureWarehouse(client.player.getUUID());
         PlayerWarehouse warehouse = currentWarehouse;
         if (warehouse == null) {
             return;
@@ -150,15 +155,27 @@ public final class ClientWarehouseState {
             return;
         }
         current(client.player, client.player.getUUID());
+        if (lastMenu != client.player.containerMenu || (requestInFlight && System.nanoTime() - requestedAt > 5_000_000_000L)) {
+            requestInFlight = false;
+            lastMenu = client.player.containerMenu;
+            requestWindow();
+        }
     }
 
     /** 请求服务端推送一次当前窗口（首次进入、或窗口状态丢失时）。 */
     public static void requestWindow() {
-        if (!requestInFlight && ClientPlayNetworking.canSend(C2SRequestWarehouseSnapshotPayload.TYPE)) {
-            requestInFlight = true;
-            CompatibilityDebug.log("sync", () -> "requesting warehouse window");
-            ClientPlayNetworking.send(new C2SRequestWarehouseSnapshotPayload());
+        var player = Minecraft.getInstance().player;
+        if (player == null || requestInFlight || !ClientPlayNetworking.canSend(C2SRequestWarehouseSnapshotPayload.TYPE)) return;
+        if (!ClientPlayNetworking.canSend(com.portablestorage.network.C2SClickWarehouseSlotPayload.TYPE)) {
+            if (!warnedIncompatible) player.sendSystemMessage(net.minecraft.network.chat.Component.translatable("message.portablestorage.protocol"));
+            warnedIncompatible = true;
+            return;
         }
+        requestInFlight = true;
+        requestedAt = System.nanoTime();
+        lastMenu = player.containerMenu;
+        CompatibilityDebug.log("sync", () -> "requesting warehouse window");
+        ClientPlayNetworking.send(new C2SRequestWarehouseSnapshotPayload());
     }
 
     /** 兼容旧调用名。 */
@@ -167,6 +184,8 @@ public final class ClientWarehouseState {
     }
 
     public static void clear() {
+        lastMenu = null;
+        warnedIncompatible = false;
         currentWarehouse = null;
         currentOwnerUuid = null;
         windowReceived = false;

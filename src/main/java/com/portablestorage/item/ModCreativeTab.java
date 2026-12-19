@@ -42,6 +42,8 @@ public final class ModCreativeTab {
                     // 调试工具放在最后：平时用不到，但排查同步问题时会来找。
                     entries.accept(WarehouseDebugItems.STRESS_GENERATOR);
                     entries.accept(WarehouseDebugItems.WAREHOUSE_METER);
+                    for (var test : com.portablestorage.testing.WarehouseTrial.values())
+                        entries.accept(WarehouseDebugItems.trial(test));
                 })
                 .build();
 

@@ -190,7 +190,7 @@ public class WarehouseEntry {
      * @return 是否匹配
      */
     public boolean matches(ItemStack stack) {
-        return ItemStack.isSameItemSameComponents(this.itemStack, stack);
+        return ItemStack.isSameItemSameComponents(getItemStack(), stack);
     }
 
     /**

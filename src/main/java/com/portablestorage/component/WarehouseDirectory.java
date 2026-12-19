@@ -23,6 +23,10 @@ public interface WarehouseDirectory {
         return key.hashCode();
     }
 
+    default Collection<PlayerWarehouse> consumers(UUID provider) { return getAllWarehouses(); }
+
+    default void sharingChanged(PlayerWarehouse changed) { invalidateSharedGroupCaches(); }
+
     default void invalidateSharedGroupCaches() {
         for (PlayerWarehouse warehouse : getAllWarehouses()) {
             warehouse.invalidateSharedGroupCacheOnly();

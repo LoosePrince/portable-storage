@@ -135,7 +135,55 @@ public final class UnifiedWarehouseStorage {
      * <p>同一个 key 在一次事务里被改多次时只记录<b>第一次</b>的旧值——回滚目标是事务开始时的状态，
      * 不是中间某一步。这正是用 {@link Map#putIfAbsent} 的原因。
      */
+    private record Previous(long amount, long touched, Integer slot) {}
+    private final java.util.ArrayDeque<Savepoint> savepoints = new java.util.ArrayDeque<>();
+
+    public final class Savepoint implements Runnable {
+        private final Map<WarehouseStackKey, Previous> before = new LinkedHashMap<>();
+        private final long version = lastModified, next = nextSlot;
+        private final boolean wasDirty = dirty, batched = batchChanged, deferred = deferredVersionPending;
+        private boolean aborted;
+
+        private Savepoint() {}
+        @Override public void run() {
+            if (savepoints.peek() != this || aborted) throw new IllegalStateException("Unbalanced rollback");
+            aborted = true;
+            before.forEach((key, old) -> {
+                if (old.slot == null) {
+                    amountMap.remove(key);
+                    lastTouched.remove(key);
+                    removeIndex(key);
+                } else {
+                    amountMap.put(key, old.amount);
+                    lastTouched.put(key, old.touched);
+                    addIndex(key, old.slot);
+                }
+            });
+            lastModified = version;
+            nextSlot = next;
+            dirty = wasDirty;
+            batchChanged = batched;
+            deferredVersionPending = deferred;
+        }
+    }
+
+    public Savepoint openSavepoint() {
+        Savepoint point = new Savepoint();
+        savepoints.push(point);
+        return point;
+    }
+
+    public boolean releaseSavepoint(Runnable point) {
+        if (savepoints.peek() != point) throw new IllegalStateException("Unbalanced savepoint");
+        Savepoint frame = savepoints.pop();
+        if (!frame.aborted && !savepoints.isEmpty()) frame.before.forEach(savepoints.peek().before::putIfAbsent);
+        return frame.aborted;
+    }
+
     private void recordUndo(WarehouseStackKey key) {
+        if (!savepoints.isEmpty()) {
+            savepoints.peek().before.computeIfAbsent(key, k -> new Previous(getAmount(k), getLastTouched(k), slotIndex.get(k)));
+        }
         if (undoJournal == null) {
             return;
         }
@@ -148,7 +196,8 @@ public final class UnifiedWarehouseStorage {
         if (key == null || amount <= 0) {
             return 0;
         }
-        if (simulate) {
+        amount = Math.min(amount, Long.MAX_VALUE - getAmount(key));
+        if (simulate || amount == 0) {
             return amount;
         }
 
@@ -227,7 +276,7 @@ public final class UnifiedWarehouseStorage {
     public void replaceAll(Map<WarehouseStackKey, Long> newData, Map<WarehouseStackKey, Long> touchedData) {
         // 整表替换会改动所有 key：若有录制中的事务，必须把“旧表里有的”和“新表里才出现的”
         // 都记入日志。只记旧表会漏掉新增 key —— 回滚后它们会残留，等于凭空多出物品。
-        if (undoJournal != null) {
+        if (undoJournal != null || !savepoints.isEmpty()) {
             for (WarehouseStackKey key : amountMap.keySet()) {
                 recordUndo(key);
             }
@@ -379,6 +428,7 @@ public final class UnifiedWarehouseStorage {
 
     private void onChanged() {
         this.dirty = true;
+        if (!savepoints.isEmpty()) { lastModified++; return; }
         if (deferredVersionDepth > 0) {
             // 大批量写入（百万级调试数据）期间的版本折叠：
             // 每次写入都推进版本号会让“按版本判断缓存是否过期”的读取路径每批都重排整座仓库。

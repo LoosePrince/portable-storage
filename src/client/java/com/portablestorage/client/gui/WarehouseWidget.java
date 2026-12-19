@@ -13,6 +13,7 @@ import com.portablestorage.storage.key.WarehouseStackKey;
 import com.portablestorage.mixin.client.AbstractContainerScreenAccessor;
 import com.portablestorage.mixin.client.ScreenAccessor;
 import com.portablestorage.network.C2SDoubleClickQuickStorePayload;
+import static com.portablestorage.storage.sync.ClientWarehouseState.generation;
 import com.portablestorage.network.C2SDropWarehouseItemPayload;
 import com.portablestorage.network.C2STogglePinnedPayload;
 import com.portablestorage.network.C2SUpdateFrozenStatePayload;
@@ -500,7 +501,7 @@ public class WarehouseWidget {
                         ? visibleIndex
                         : visibleIndex + warehouse.getScrollOffset() * WarehouseConstants.SLOTS_PER_ROW;
                 if (sortedIndex >= 0 && sortedIndex < warehouse.getSortedEntries().size()) {
-                    ClientPlayNetworking.send(new C2STogglePinnedPayload(visibleIndex));
+                    ClientPlayNetworking.send(new C2STogglePinnedPayload(visibleIndex, generation()));
                     return true;
                 }
             }
@@ -549,14 +550,14 @@ public class WarehouseWidget {
                     if (isDoubleClick) {
                         ItemStack cursorStack = screen.getMenu().getCarried();
                         if (!cursorStack.isEmpty()) {
-                            ClientPlayNetworking.send(new C2SDoubleClickQuickStorePayload());
+                            ClientPlayNetworking.send(new C2SDoubleClickQuickStorePayload(generation()));
                             lastClickTime = 0;
                             lastClickX = -1;
                             lastClickY = -1;
                             return true;
                         }
                     } else {
-                        ClientPlayNetworking.send(new QuickTransferPayload(clickedSlot.getContainerSlot(), isWarehouseSlot && !isUpgradeSlot, isUpgradeSlot));
+                        ClientPlayNetworking.send(new QuickTransferPayload(clickedSlot.getContainerSlot(), isWarehouseSlot && !isUpgradeSlot, isUpgradeSlot, generation()));
                         lastClickTime = currentTime;
                         lastClickX = mouseX;
                         lastClickY = mouseY;
@@ -571,18 +572,8 @@ public class WarehouseWidget {
 
             // Normal Left/Right click on Warehouse or Upgrade slot
             if ((isWarehouseSlot || isUpgradeSlot) && (button == 0 || button == 1)) {
-                // 按需同步下客户端只持有可见窗口，不具备“从整座仓库取出物品”的能力，
-                // 因此这里不再做本地乐观更新：一律交给服务端执行，结果随下一次窗口推送回来。
-                // 带上物品 key 是必要的 —— 窗口内容可能在请求往返期间发生变化。
-                WarehouseStackKey clickedKey = null;
-                if (!isUpgradeSlot) {
-                    ItemStack clicked = clickedSlot.getItem();
-                    if (!clicked.isEmpty()) {
-                        clickedKey = new ItemWarehouseKey(clicked);
-                    }
-                }
                 ClientPlayNetworking.send(new C2SClickWarehouseSlotPayload(
-                        clickedSlot.getContainerSlot(), button, isUpgradeSlot, clickedKey));
+                        clickedSlot.getContainerSlot(), button, isUpgradeSlot, generation()));
                 lastClickTime = 0;
                 lastClickX = -1;
                 lastClickY = -1;
@@ -791,7 +782,7 @@ public class WarehouseWidget {
                     boolean dropFullStack = InputConstants.isKeyDown(InputConstants.KEY_LCONTROL);
                     // 丢弃请求走“窗口内槽位”语义：服务端也是按窗口解析的，
                     // 因此这里不需要（也不能）再叠加服务端下发的 scrollOffset。
-                    ClientPlayNetworking.send(new C2SDropWarehouseItemPayload(hSlot.getContainerSlot(), dropFullStack));
+                    ClientPlayNetworking.send(new C2SDropWarehouseItemPayload(hSlot.getContainerSlot(), dropFullStack, generation()));
                     return true;
                 }
             }

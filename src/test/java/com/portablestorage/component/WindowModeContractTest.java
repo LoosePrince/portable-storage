@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.UUID;
 
-import org.junit.jupiter.api.Disabled;
+import com.portablestorage.MinecraftTest;
 import org.junit.jupiter.api.Test;
 
 import com.portablestorage.storage.key.ItemWarehouseKey;
@@ -19,16 +19,14 @@ import net.minecraft.world.item.Items;
 /**
  * “按需同步”的客户端契约。
  *
- * <p>窗口模式下客户端只有一窗数据。这里不依赖 Minecraft 运行时（不使用注册表物品），
- * 用假的 key 验证最关键的几条约定：
+ * <p>窗口模式下客户端只有一窗数据。使用原版物品 验证最关键的几条约定：
  * <ul>
  *   <li>槽位换算不能叠加滚动偏移（叠加会把整屏数据错位）；</li>
  *   <li>滚动上限来自服务端告知的总数，而不是本地窗口长度；</li>
  *   <li>按 key 找回条目只在窗口内进行。</li>
  * </ul>
  */
-@Disabled("Requires Minecraft bootstrap/runtime registries for ItemStack.")
-class WindowModeContractTest {
+class WindowModeContractTest extends MinecraftTest {
     @Test
     void windowModeReturnsWindowRegardlessOfScrollOffset() {
         PlayerWarehouse warehouse = newWarehouse();

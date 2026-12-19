@@ -98,13 +98,12 @@ public final class BinaryTagList {
         if (count > 0 && elementType != Tag.TAG_COMPOUND) {
             throw new IOException("Unexpected element type in binary tag list: " + elementType);
         }
-        if (count == 0) {
-            return;
-        }
-        NbtAccounter accounter = NbtAccounter.unlimitedHeap();
+        if (count == 0 && elementType != Tag.TAG_END && elementType != Tag.TAG_COMPOUND)
+            throw new IOException("Invalid empty inventory header");
         for (int i = 0; i < count; i++) {
-            consumer.accept(CompoundTag.TYPE.load(in, accounter));
+            consumer.accept(CompoundTag.TYPE.load(in, NbtAccounter.create(128L << 20)));
         }
+        if (in.read() != -1) throw new IOException("Trailing binary inventory data");
     }
 
     /**

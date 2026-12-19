@@ -16,6 +16,7 @@ import java.util.function.Supplier;
 
 import com.mojang.serialization.DynamicOps;
 import com.portablestorage.logic.WarehouseManager;
+import com.portablestorage.storage.world.WorldInventory;
 import com.portablestorage.storage.core.UnifiedWarehouseStorage;
 import com.portablestorage.storage.key.FluidWarehouseKey;
 import com.portablestorage.storage.key.ItemWarehouseKey;
@@ -46,7 +47,7 @@ import net.minecraft.world.level.material.Fluids;
  * 玩家仓库数据模型。
  * 只负责数据持有、NBT schema 和基础存取接口；真实提交、脏标记与同步由服务层入口负责。
  */
-public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>> implements Container {
+public class PlayerWarehouse implements Container {
     private static final int WAREHOUSE_SCHEMA_V2 = 2;
 
     public enum WarehouseType {
@@ -111,18 +112,20 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
 
         @Override
         public ItemStack removeItem(int slot, int amount) {
+            if (!writable() || amount <= 0) return ItemStack.EMPTY;
             List<UpgradeType> all = UpgradeRegistry.getAllUpgrades();
             int actualIndex = slot + upgradeScrollOffset;
             if (actualIndex >= 0 && actualIndex < all.size()) {
                 Identifier id = all.get(actualIndex).getId();
                 ItemStack stack = upgradeStorage.get(id);
                 if (stack != null && !stack.isEmpty()) {
-                    ItemStack result = stack.split(amount);
-                    if (stack.isEmpty()) {
+                    if (amount >= stack.getCount()) {
+                        ItemStack result = stack.copy();
                         setUpgrade(id, ItemStack.EMPTY);
-                    } else {
-                        markDirty();
+                        return result;
                     }
+                    ItemStack result = stack.split(amount);
+                    markDirty();
                     return result;
                 }
             }
@@ -150,11 +153,12 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
 
         @Override
         public boolean stillValid(Player player) {
-            return enabled;
+            return enabled && writable();
         }
 
         @Override
         public void clearContent() {
+            if (!writable()) return;
             upgradeStorage.clear();
             markDirty();
         }
@@ -208,11 +212,40 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
         }
     }
 
+    private WorldInventory.Ledger ledger;
+    private boolean staticView;
+    private int itemBatchDepth;
+    private boolean itemBatchDirty;
+
+    public WorldInventory.Ledger ledger() { return ledger; }
+    public void bindLedger(WorldInventory.Ledger ledger) {
+        if (this.ledger != null) throw new IllegalStateException("Warehouse already attached");
+        this.ledger = Objects.requireNonNull(ledger);
+        windowMode = true;
+    }
+    public void publishWindow(List<WarehouseEntry> entries,int total,int start) {
+        remoteWindow = List.copyOf(entries);
+        remoteTotalEntries = total;
+        scrollOffset = start / WarehouseConstants.SLOTS_PER_ROW;
+    }
+    public void revokeWindow() {
+        if (ledger != null) {
+            remoteWindow = List.of(); remoteTotalEntries = 0;
+            staticView = false;
+        }
+    }
+    public List<WarehouseEntry> derivedEntries() {
+        List<WarehouseEntry> entries = new ArrayList<>();
+        appendDerivedEntries(WarehouseViewBuilder.build(this),entries);
+        return entries;
+    }
     public boolean isFrozen() {
+        if (ledger != null) return staticView;
         return frozenCache != null;
     }
 
     public void setFrozen(boolean frozen) {
+        if (ledger != null) { staticView = frozen; return; }
         if (frozen) {
             if (frozenCache == null) {
                 // 锁定当前排序后的列表快照
@@ -291,90 +324,44 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
     }
 
     public List<PlayerWarehouse> getSharedGroupWarehouses() {
-        if (sharedGroupCache != null) {
-            return sharedGroupCache;
-        }
-
+        if (sharedGroupCache != null) return sharedGroupCache;
         List<PlayerWarehouse> group = new ArrayList<>();
         group.add(this);
-
-        if (getEffectiveType() != WarehouseType.FULL || warehouseDirectory == null) {
-            sharedGroupCache = Collections.unmodifiableList(group);
-            return sharedGroupCache;
-        }
-
-        UUID myUuid = this.ownerUuid;
-        UUID myTarget = this.getBarrelOwnerUuid();
-
-        // 检查自己是否正在提供共享给别人
-        boolean amIProviding = false;
-        for (PlayerWarehouse pw : warehouseDirectory.getAllWarehouses()) {
-            if (pw == this || pw.getEffectiveType() != WarehouseType.FULL)
-                continue;
-            if (myUuid.equals(pw.getBarrelOwnerUuid())) {
-                amIProviding = true;
-                break;
-            }
-        }
-
-        // 如果发生连锁共享（既是提供者又是消费者），则所有外部连接失效
-        if (myTarget != null && amIProviding) {
-            sharedGroupCache = Collections.unmodifiableList(group);
-            return sharedGroupCache; // 仅保留自己
-        }
-
-        // 构建共享组
-        // 模式 A：我是消费者（我持有别人的木桶），且对方不是消费者（对方没有木桶）
-        if (myTarget != null) {
-            PlayerWarehouse provider = warehouseDirectory.getWarehouse(myTarget);
-            if (provider != null && provider.getEffectiveType() == WarehouseType.FULL) {
-                // 对方必须纯粹是提供者（不能持有别人的木桶）
-                if (provider.getBarrelOwnerUuid() == null) {
-                    // 检查屏蔽逻辑
-                    if (!this.isForbidden(myTarget) && !provider.isForbidden(myUuid)) {
-                        group.add(provider);
-
-                        // 同时加入该提供者的所有其他信任的消费者
-                        for (PlayerWarehouse other : warehouseDirectory.getAllWarehouses()) {
-                            if (other == this || other == provider || other.getEffectiveType() != WarehouseType.FULL)
-                                continue;
-                            if (myTarget.equals(other.getBarrelOwnerUuid())) {
-                                if (!provider.isForbidden(other.getOwnerUuid()) && !other.isForbidden(myTarget)) {
-                                    group.add(other);
-                                }
-                            }
-                        }
+        if (warehouseDirectory != null && canShare() && !isSharingConflict()) {
+            UUID target = getBarrelOwnerUuid();
+            PlayerWarehouse provider = target == null ? this : warehouseDirectory.getWarehouse(target);
+            if (provider != null && provider.canShare() && provider.getBarrelOwnerUuid() == null
+                    && allowsSharingWith(provider)) {
+                if (provider != this) group.add(provider);
+                for (PlayerWarehouse member : warehouseDirectory.consumers(provider.ownerUuid)) {
+                    if (member != this && member.canShare() && provider.ownerUuid.equals(member.getBarrelOwnerUuid())
+                            && !member.isSharingConflict() && provider.allowsSharingWith(member)
+                            && allowsSharingWith(member)) {
+                        group.add(member);
                     }
                 }
             }
         }
-        // 模式 B：我是纯粹提供者（我没有持有别人的木桶），寻找所有持有我木桶的玩家
-        else if (amIProviding) {
-            for (PlayerWarehouse consumer : warehouseDirectory.getAllWarehouses()) {
-                if (consumer == this || consumer.getEffectiveType() != WarehouseType.FULL)
-                    continue;
-                if (myUuid.equals(consumer.getBarrelOwnerUuid())) {
-                    // 该消费者不能同时也持有别人的木桶（不能发生连锁）
-                    // 虽然在逻辑上连锁的消费者会被模式 A 排除，但这里双向校验更稳健
-                    if (!this.isForbidden(consumer.getOwnerUuid()) && !consumer.isForbidden(myUuid)) {
-                        group.add(consumer);
-                    }
-                }
-            }
-        }
-
         sharedGroupCache = Collections.unmodifiableList(group);
         return sharedGroupCache;
+    }
+
+    private boolean canShare() {
+        return enabled && getEffectiveType() == WarehouseType.FULL;
+    }
+
+    private boolean allowsSharingWith(PlayerWarehouse other) {
+        return this == other || (!isForbidden(other.ownerUuid) && !other.isForbidden(ownerUuid));
     }
 
     private void invalidateSharedGroupCaches() {
         this.sharedGroupCache = null;
         if (warehouseDirectory != null) {
-            warehouseDirectory.invalidateSharedGroupCaches();
+            warehouseDirectory.sharingChanged(this);
         }
     }
 
-    void invalidateSharedGroupCacheOnly() {
+    public void invalidateSharedGroupCacheOnly() {
         this.sharedGroupCache = null;
     }
 
@@ -389,8 +376,8 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
         if (myTarget == null)
             return false;
 
-        for (PlayerWarehouse pw : warehouseDirectory.getAllWarehouses()) {
-            if (pw == this || pw.getEffectiveType() != WarehouseType.FULL)
+        for (PlayerWarehouse pw : warehouseDirectory.consumers(myUuid)) {
+            if (pw == this || !pw.canShare())
                 continue;
             if (myUuid.equals(pw.getBarrelOwnerUuid())) {
                 return true; // 既持有别人的桶，又有人持有我的桶
@@ -406,6 +393,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
     }
 
     public void setUpgrade(Identifier id, ItemStack stack) {
+        if (!writable()) return;
         ItemStack old = upgradeStorage.getOrDefault(id, ItemStack.EMPTY);
         UpgradeType type = UpgradeRegistry.get(id);
 
@@ -502,14 +490,48 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
         return experience;
     }
 
-    public void setExperience(long experience) {
+    public boolean setExperience(long experience) {
+        if (!writable()) return false;
+        if (experience < 0) throw new IllegalArgumentException("Negative experience balance");
         this.experience = experience;
         this.markDirty();
+        return true;
     }
 
-    public void addExperience(long amount) {
-        this.experience += amount;
-        this.markDirty();
+    public boolean writable() { return ledger == null || ledger.writable(); }
+
+    public static long saturatedSum(long a, long b) {
+        return b > Long.MAX_VALUE - a ? Long.MAX_VALUE : a + b;
+    }
+
+    public boolean addExperience(long amount) {
+        return writable() && setExperience(Math.addExact(experience, amount));
+    }
+
+    /** Validate every debit before changing any member or handing out a bottle. */
+    public boolean spendSharedExperience(long cost) {
+        if (cost <= 0 || !writable()) return false;
+        var group = getSharedGroupWarehouses();
+        long remaining = cost;
+        for (PlayerWarehouse member : group) {
+            if (!member.writable()) return false;
+            remaining -= Math.min(remaining, member.experience);
+            if (remaining == 0) break;
+        }
+        if (remaining != 0) return false;
+
+        // The whole transfer has been admitted on the game thread. Don't split it
+        // by polling the asynchronous writer again between member mutations.
+        remaining = cost;
+        for (PlayerWarehouse member : group) {
+            long debit = Math.min(remaining, member.experience);
+            if (debit == 0) continue;
+            member.experience -= debit;
+            remaining -= debit;
+            member.markDirty();
+            if (remaining == 0) break;
+        }
+        return true;
     }
 
     // ========== 裂隙升级数据接口 ==========
@@ -726,11 +748,11 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
             return 0;
         }
         ItemWarehouseKey key = new ItemWarehouseKey(stack);
-        return unifiedStorage.insert(key, amount, simulate);
+        return ledger == null ? unifiedStorage.insert(key, amount, simulate) : changeItem(key, amount, true, simulate);
     }
 
     public long insertToolItemToUnified(int slot, ItemStack stack, long amount, boolean simulate) {
-        if (stack.isEmpty() || amount <= 0) {
+        if (stack.isEmpty() || amount <= 0 || !writable()) {
             return 0;
         }
         ToolWarehouseKey key = new ToolWarehouseKey(slot, stack);
@@ -738,7 +760,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
     }
 
     public long extractToolItemFromUnified(int slot, ItemStack stack, long amount, boolean simulate) {
-        if (stack.isEmpty() || amount <= 0) {
+        if (stack.isEmpty() || amount <= 0 || !writable()) {
             return 0;
         }
         ToolWarehouseKey key = new ToolWarehouseKey(slot, stack);
@@ -776,9 +798,9 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
         return 0;
     }
 
-    public void setToolSlotStack(int slot, ItemStack stack) {
-        if (slot < 0 || slot >= ToolWarehouseKey.SLOT_COUNT) {
-            return;
+    public boolean setToolSlotStack(int slot, ItemStack stack) {
+        if (!writable() || slot < 0 || slot >= ToolWarehouseKey.SLOT_COUNT) {
+            return false;
         }
         batchChanges(() -> {
             // 每个工具槽位只能有一个 key，先精确移除该槽的旧内容，再放入新内容。
@@ -796,6 +818,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
                 unifiedStorage.insert(new ToolWarehouseKey(slot, stack), stack.getCount(), false);
             }
         });
+        return true;
     }
 
     public long extractItemFromUnified(ItemStack stack, long amount, boolean simulate) {
@@ -803,11 +826,56 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
             return 0;
         }
         ItemWarehouseKey key = new ItemWarehouseKey(stack);
-        return unifiedStorage.extract(key, amount, simulate);
+        return ledger == null ? unifiedStorage.extract(key, amount, simulate) : changeItem(key, amount, false, simulate);
+    }
+
+    private long changeItem(ItemWarehouseKey key, long amount, boolean insert, boolean simulate) {
+        long moved = ledger.change(key, amount, insert, simulate);
+        if (moved > 0 && !simulate) {
+            if (itemBatchDepth > 0) itemBatchDirty = true;
+            else if (!ledger.deferred()) markDirty();
+        }
+        return moved;
+    }
+
+    public int totalStoredTypes() { return unifiedStorage.size() + (ledger == null ? 0 : ledger.size()); }
+    public long totalStoredAmount() {
+        long total = ledger == null ? 0 : ledger.total();
+        for (long amount : unifiedStorage.view().values()) {
+            if (Long.MAX_VALUE - total < amount) return Long.MAX_VALUE;
+            total += amount;
+        }
+        return total;
+    }
+    public WarehouseEntry firstMatchingItem(java.util.function.Predicate<ItemStack> predicate, boolean newestFirst) {
+        return candidate(null, predicate, newestFirst, false);
+    }
+    private record ItemMatch(net.minecraft.world.item.Item item) implements java.util.function.Predicate<ItemStack> {
+        public boolean test(ItemStack stack) { return stack.is(item); }
+    }
+    public WarehouseEntry firstOfItem(net.minecraft.world.item.Item item, boolean newestFirst) {
+        return candidate(item, new ItemMatch(item), newestFirst, false);
+    }
+    public WarehouseEntry bestFood(java.util.function.Predicate<ItemStack> predicate) {
+        return candidate(null, predicate, false, true);
+    }
+    private WarehouseEntry candidate(net.minecraft.world.item.Item item, java.util.function.Predicate<ItemStack> predicate,
+                                     boolean newestFirst, boolean food) {
+        if (ledger != null) return ledger.candidate(item,predicate,newestFirst,food);
+        WarehouseEntry found = null;
+        for (WarehouseEntry e : getStorageList()) {
+            ItemStack stack=e.getItemStack();
+            if (food && !stack.has(net.minecraft.core.component.DataComponents.FOOD)) continue;
+            if (!predicate.test(stack)) continue;
+            if (food && found!=null && found.getCount()>=e.getCount()) continue;
+            found=e;
+            if (!newestFirst && !food) break;
+        }
+        return found;
     }
 
     public long insertFluidToUnified(FluidVariant variant, long amount, boolean simulate) {
-        if (amount <= 0) {
+        if (amount <= 0 || variant.isBlank() || !writable()) {
             return 0;
         }
         FluidWarehouseKey key = new FluidWarehouseKey(variant);
@@ -815,7 +883,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
     }
 
     public long extractFluidFromUnified(FluidVariant variant, long amount, boolean simulate) {
-        if (amount <= 0) {
+        if (amount <= 0 || variant.isBlank() || !writable()) {
             return 0;
         }
         FluidWarehouseKey key = new FluidWarehouseKey(variant);
@@ -1058,7 +1126,14 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
      *
      * @return {@code false} 表示当前已经在录制（嵌套），由外层负责收尾
      */
+    private record Savepoint(UnifiedWarehouseStorage.Savepoint storage, long experience) {}
+    private final java.util.Deque<Savepoint> savepoints = new java.util.ArrayDeque<>();
     public boolean beginUndoLog() {
+        if (ledger != null) {
+            ledger.begin();
+            savepoints.push(new Savepoint(unifiedStorage.openSavepoint(), experience));
+            return savepoints.size() == 1;
+        }
         return unifiedStorage.beginUndoLog();
     }
 
@@ -1069,6 +1144,18 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
      *         {@link #isUndoLogOverflowed()} 为 {@code true} 时日志不完整，调用方应视为无法回滚
      */
     public Map<WarehouseStackKey, Long> endUndoLog(boolean rollback) {
+        if (ledger != null) {
+            var point = savepoints.pop();
+            if (rollback) {
+                point.storage().run();
+                experience = point.experience();
+            }
+            unifiedStorage.releaseSavepoint(point.storage());
+            ledger.end(rollback);
+            if (rollback) invalidateAllCaches();
+            else if (savepoints.isEmpty()) markDirty();
+            return savepoints.isEmpty() ? Map.of() : null;
+        }
         Map<WarehouseStackKey, Long> journal = unifiedStorage.endUndoLog(rollback);
         if (journal != null) {
             // 回滚是“整段撤销”，缓存必须一次性失效；正常提交则让下一次读取自行重建。
@@ -1096,7 +1183,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
     }
 
     public long getStorageRevision() {
-        return unifiedStorage.getLastModified();
+        return unifiedStorage.getLastModified() + (ledger == null ? 0 : ledger.revision());
     }
 
     /**
@@ -1130,7 +1217,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
     }
 
     public int getLoadedSchemaVersion() {
-        return loadedSchemaVersion;
+        return ledger == null ? loadedSchemaVersion : 3;
     }
 
     public boolean isLoadedFromUnifiedStorage() {
@@ -1138,7 +1225,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
     }
 
     public int getTargetSchemaVersion() {
-        return WAREHOUSE_SCHEMA_V2;
+        return ledger == null ? WAREHOUSE_SCHEMA_V2 : 3;
     }
 
     public Map<String, Integer> getTypeBucketStats() {
@@ -1146,11 +1233,12 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
         for (Map.Entry<String, Set<WarehouseStackKey>> entry : unifiedStorage.getTypeBucketsSnapshot().entrySet()) {
             result.put(entry.getKey(), entry.getValue().size());
         }
+        if (ledger != null) result.put(WarehouseStackKey.TYPE_ITEM, ledger.size());
         return result;
     }
 
     public int getLogicalSlotCount() {
-        return unifiedStorage.slotIndexView().size();
+        return totalStoredTypes();
     }
 
     // ========== 供同步层使用的只读访问（避免复制整张表）==========
@@ -1191,7 +1279,11 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
         // 外面再补一次 markDirty 就会重复（脏计数 +1 两次、同步排队两次），正好抵消批处理的意义。
         boolean[] changed = {false};
         withSuppressedDirtyNotifications(() -> {
-            changed[0] = unifiedStorage.batch(action);
+            itemBatchDepth++;
+            try { changed[0] = unifiedStorage.batch(action); }
+            finally {
+                if (--itemBatchDepth == 0 && itemBatchDirty) { itemBatchDirty = false; changed[0] = true; }
+            }
             return null;
         });
         if (changed[0]) {
@@ -1296,21 +1388,28 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
         this.windowMode = windowMode;
     }
 
+    /** A missing cold row is pending, not permission to move on to another member. */
+    public boolean prepareItem(ItemStack stack) {
+        return ledger == null || ledger.prepare(new ItemWarehouseKey(stack));
+    }
+
     public long getStoredItemAmount(ItemStack stack) {
         if (stack.isEmpty()) {
             return 0;
         }
-        return unifiedStorage.getAmount(new ItemWarehouseKey(stack));
+        ItemWarehouseKey key = new ItemWarehouseKey(stack);
+        return ledger == null ? unifiedStorage.getAmount(key) : ledger.amount(key);
     }
 
     public int getStoredItemTypeCount() {
-        return unifiedStorage.getTypeCount(WarehouseStackKey.TYPE_ITEM) + unifiedStorage.getTypeCount(WarehouseStackKey.TYPE_TOOL);
+        return (ledger == null ? unifiedStorage.getTypeCount(WarehouseStackKey.TYPE_ITEM) : ledger.size()) + unifiedStorage.getTypeCount(WarehouseStackKey.TYPE_TOOL);
     }
 
     /**
      * 标记数据已修改，触发缓存失效和同步
      */
     public void markDirty() {
+        if (ledger != null && ledger.deferred()) return;
         markDirtyInternal(new HashSet<>());
         if (suppressDirtyNotifications) {
             return;
@@ -1386,14 +1485,14 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
     @Override
     public boolean isEmpty() {
         // 直接查权威表，避免依赖可能已过期的惰性视图。
-        return unifiedStorage.isEmpty();
+        return totalStoredTypes() == 0;
     }
 
     /**
      * 检查仓库是否完全为空（包括物品、流体、经验和升级）
      */
     public boolean isFullyEmpty() {
-        return unifiedStorage.isEmpty() && experience == 0 && upgradeStorage.isEmpty();
+        return totalStoredTypes() == 0 && experience == 0 && upgradeStorage.isEmpty();
     }
 
     @Override
@@ -1435,6 +1534,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
 
     @Override
     public void clearContent() {
+        if (ledger != null) ledger.clear();
         unifiedStorage.clear();
         rebuildLegacyStorageViewFromUnified();
 
@@ -1466,7 +1566,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
     // ========== 流体存储接口实现 (不再直接实现 Storage<FluidVariant>) ==========
 
     public long insert(FluidVariant resource, long maxAmount, TransactionContext transaction) {
-        if (maxAmount <= 0)
+        if (maxAmount <= 0 || resource.isBlank() || !writable())
             return 0;
 
         List<PlayerWarehouse> group = getSharedGroupWarehouses();
@@ -1486,17 +1586,17 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
 
     private long insertInternal(FluidVariant resource, long maxAmount, TransactionContext transaction) {
         // 无限流体检查
-        if (isInfinite(resource, fluidStorage.getOrDefault(resource, 0L))) {
+        if (isInfinite(resource, getFluidAmount(resource))) {
             return maxAmount; // 假装存入了，但实际不改变数值
         }
 
-        updateSnapshots(transaction);
+        transfer.updateSnapshots(transaction);
         // 视图是惰性的：写入权威表即可，读取路径会自行重建，无需在这里全量重建。
         return insertFluidToUnified(resource, maxAmount, false);
     }
 
     public long extract(FluidVariant resource, long maxAmount, TransactionContext transaction) {
-        if (maxAmount <= 0)
+        if (maxAmount <= 0 || resource.isBlank() || !writable())
             return 0;
 
         List<PlayerWarehouse> group = getSharedGroupWarehouses();
@@ -1515,7 +1615,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
     }
 
     private long extractInternal(FluidVariant resource, long maxAmount, TransactionContext transaction) {
-        long current = fluidStorage.getOrDefault(resource, 0L);
+        long current = getFluidAmount(resource);
         if (current <= 0)
             return 0;
 
@@ -1524,18 +1624,18 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
             return maxAmount; // 假装提取了，但实际不改变数值
         }
 
-        updateSnapshots(transaction);
+        transfer.updateSnapshots(transaction);
         return extractFluidFromUnified(resource, maxAmount, false);
     }
 
     private boolean isInfinite(FluidVariant fluid, long amount) {
         if (fluid.isOf(Fluids.LAVA)) {
             long threshold = com.portablestorage.config.ModConfig.lavaInfiniteThreshold;
-            return threshold >= 0 && amount >= threshold * FluidConstants.BUCKET;
+            return threshold >= 0 && amount / FluidConstants.BUCKET >= threshold;
         }
         if (fluid.isOf(Fluids.WATER)) {
             long threshold = com.portablestorage.config.ModConfig.waterInfiniteThreshold;
-            return threshold >= 0 && amount >= threshold * FluidConstants.BUCKET;
+            return threshold >= 0 && amount / FluidConstants.BUCKET >= threshold;
         }
         return false;
     }
@@ -1549,7 +1649,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
         Map<FluidVariant, Long> merged = new LinkedHashMap<>();
         for (PlayerWarehouse pw : group) {
             for (Map.Entry<FluidVariant, Long> e : pw.getFluidStorageMap().entrySet()) {
-                merged.put(e.getKey(), merged.getOrDefault(e.getKey(), 0L) + e.getValue());
+                merged.merge(e.getKey(), e.getValue(), PlayerWarehouse::saturatedSum);
             }
         }
 
@@ -1587,35 +1687,31 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
         return views.iterator();
     }
 
-    @Override
-    protected Map<FluidVariant, Long> createSnapshot() {
-        Map<FluidVariant, Long> snapshot = new LinkedHashMap<>();
-        for (Map.Entry<WarehouseStackKey, Long> entry : unifiedStorage.snapshot().entrySet()) {
-            if (entry.getKey() instanceof FluidWarehouseKey fluidKey) {
-                snapshot.put(fluidKey.variant(), entry.getValue());
-            }
+    /** Fabric tracks nested savepoints and joins an inner commit to its parent. */
+    private final SnapshotParticipant<Runnable> transfer = new SnapshotParticipant<>() {
+        @Override protected Runnable createSnapshot() {
+            if (ledger != null) ledger.begin();
+            return unifiedStorage.openSavepoint();
         }
-        return snapshot;
+        @Override protected void readSnapshot(Runnable rollback) { rollback.run(); }
+        @Override protected void releaseSnapshot(Runnable rollback) {
+            boolean aborted = unifiedStorage.releaseSavepoint(rollback);
+            if (ledger != null) ledger.end(aborted);
+            if (aborted) invalidateAllCaches();
+        }
+        @Override protected void onFinalCommit() { markDirty(); }
+    };
+    public void participateIn(TransactionContext transaction, Runnable onFinalCommit) {
+        for (PlayerWarehouse member : getSharedGroupWarehouses()) member.transfer.updateSnapshots(transaction);
+        afterCommit(transaction, onFinalCommit);
     }
 
-    @Override
-    protected void readSnapshot(Map<FluidVariant, Long> snapshot) {
-        // 流体事务回滚：只回滚统一存储中的流体部分，物品部分保持不变。
-        withSuppressedDirtyNotifications(() -> {
-            unifiedStorage.batch(() -> {
-                for (WarehouseStackKey key : new ArrayList<>(unifiedStorage.getTypeBucketView(
-                        WarehouseStackKey.TYPE_FLUID))) {
-                    unifiedStorage.extract(key, Long.MAX_VALUE, false);
-                }
-                for (Map.Entry<FluidVariant, Long> entry : snapshot.entrySet()) {
-                    if (entry.getValue() > 0) {
-                        unifiedStorage.insert(new FluidWarehouseKey(entry.getKey()), entry.getValue(), false);
-                    }
-                }
-            });
-            return null;
+    private static void afterCommit(TransactionContext transaction, Runnable callback) {
+        transaction.addCloseCallback((tx, result) -> {
+            if (!result.wasCommitted()) return;
+            if (tx.nestingDepth() > 0) afterCommit(tx.getOpenTransaction(tx.nestingDepth() - 1), callback);
+            else tx.addOuterCloseCallback(outcome -> { if (outcome.wasCommitted()) callback.run(); });
         });
-        invalidateAllCaches();
     }
 
     // ========== 状态控制 Getter/Setter ==========
@@ -1774,7 +1870,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
     }
 
     public void setSearchText(String text) {
-        String lower = text.toLowerCase();
+        String lower = text.strip().toLowerCase(java.util.Locale.ROOT);
         if (!lower.equals(this.searchText)) {
             this.searchText = lower;
             this.scrollOffset = 0;
@@ -1791,7 +1887,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
             return 0;
 
         WarehouseEntry entry = entries.get(actualIndex);
-        if (frozenCache != null) {
+        if (isFrozen()) {
             // 冻结模式：查询该物品在当前仓库组中的实时聚合数量
             return getLiveCount(entry.getItemStack());
         }
@@ -1810,7 +1906,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
         long[] counts = new long[visibleSlots];
         // 窗口模式下 entries 本身就是当前可见段，不再加滚动偏移。
         int base = toAbsoluteIndex(0);
-        boolean isFrozen = frozenCache != null;
+        boolean isFrozen = isFrozen();
         for (int i = 0; i < visibleSlots; i++) {
             int actual = base + i;
             if (actual < 0 || actual >= entries.size()) {
@@ -1841,7 +1937,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
             if (fluid != null) {
                 long totalFluid = 0;
                 for (PlayerWarehouse pw : group) {
-                    totalFluid += pw.getFluidAmount(fluid);
+                    totalFluid = saturatedSum(totalFluid, pw.getFluidAmount(fluid));
                 }
                 return totalFluid / FluidConstants.BUCKET;
             }
@@ -1851,16 +1947,17 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
         if (template.is(com.portablestorage.item.ModItems.BOTTLED_EXPERIENCE)) {
             long totalXp = 0;
             for (PlayerWarehouse pw : group) {
-                totalXp += pw.getExperience();
+                totalXp = saturatedSum(totalXp, pw.getExperience());
             }
             return totalXp;
         }
 
         // 普通物品：按 key 直接查表（O(1)/成员），不再线性扫描。
-        ItemWarehouseKey key = new ItemWarehouseKey(template);
         long total = 0;
         for (PlayerWarehouse pw : group) {
-            total += pw.getUnifiedStorageView().getOrDefault(key, 0L);
+            long amount = pw.getStoredItemAmount(template);
+            if (amount > Long.MAX_VALUE - total) return Long.MAX_VALUE;
+            total += amount;
         }
         return total;
     }
@@ -1912,7 +2009,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
         if (windowSlot < 0 || windowSlot >= visibleWindowSize()) {
             return null;
         }
-        int index = visibleWindowStart() + windowSlot;
+        int index = toAbsoluteIndex(windowSlot);
         List<WarehouseEntry> sorted = getSortedEntries();
         return index < sorted.size() ? sorted.get(index) : null;
     }
@@ -1944,7 +2041,7 @@ public class PlayerWarehouse extends SnapshotParticipant<Map<FluidVariant, Long>
         if (key == null) {
             return -1;
         }
-        int start = visibleWindowStart();
+        int start = toAbsoluteIndex(0);
         List<WarehouseEntry> sorted = getSortedEntries();
         int end = Math.min(sorted.size(), start + visibleWindowSize());
         for (int i = start; i < end; i++) {

@@ -25,6 +25,20 @@ public final class WarehouseDebugItems {
     public static final Item WAREHOUSE_METER = register("debug_warehouse_meter",
             WarehouseMeterItem::new, new Item.Properties().stacksTo(1));
 
+    private static final java.util.Map<com.portablestorage.testing.WarehouseTrial, Item> TRIALS =
+            new java.util.EnumMap<>(com.portablestorage.testing.WarehouseTrial.class);
+
+    static {
+        for (var test : com.portablestorage.testing.WarehouseTrial.values()) {
+            TRIALS.put(test, register("trial_" + test.id, properties -> new WarehouseTrialItem(properties, test),
+                    new Item.Properties().stacksTo(1)));
+        }
+    }
+
+    public static Item trial(com.portablestorage.testing.WarehouseTrial test) {
+        return TRIALS.get(test);
+    }
+
     private WarehouseDebugItems() {
     }
 

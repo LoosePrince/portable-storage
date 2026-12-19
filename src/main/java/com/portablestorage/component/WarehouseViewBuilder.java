@@ -170,9 +170,9 @@ public final class WarehouseViewBuilder {
                     continue;
                 }
                 switch (key) {
-                    case ItemWarehouseKey itemKey -> itemAmounts.merge(itemKey, amount, Long::sum);
-                    case ToolWarehouseKey toolKey -> toolAmounts.merge(toolKey, amount, Long::sum);
-                    case FluidWarehouseKey fluidKey -> fluidAmounts.merge(fluidKey, amount, Long::sum);
+                    case ItemWarehouseKey itemKey -> itemAmounts.merge(itemKey, amount, PlayerWarehouse::saturatedSum);
+                    case ToolWarehouseKey toolKey -> toolAmounts.merge(toolKey, amount, PlayerWarehouse::saturatedSum);
+                    case FluidWarehouseKey fluidKey -> fluidAmounts.merge(fluidKey, amount, PlayerWarehouse::saturatedSum);
                     default -> {
                         // 未知 key 类型：跳过，保证向前兼容
                     }
@@ -184,7 +184,7 @@ public final class WarehouseViewBuilder {
             for (Identifier id : member.getPinnedItemIds()) {
                 pinned.add(id);
             }
-            experience += member.getExperience();
+            experience = PlayerWarehouse.saturatedSum(experience, member.getExperience());
             if (experienceUpgrade.isEmpty()) {
                 experienceUpgrade = member.getUpgrade(ExperienceUpgrade.ID);
             }

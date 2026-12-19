@@ -89,11 +89,8 @@ public final class WarehouseSyncDebugReporter {
     }
 
     private static String formatLine(PlayerWarehouse warehouse, WarehouseSyncStats.Snapshot stats) {
-        int types = warehouse.getUnifiedStorageView().size();
-        long total = 0;
-        for (long amount : warehouse.getUnifiedStorageView().values()) {
-            total += amount;
-        }
+        int types = warehouse.totalStoredTypes();
+        long total = warehouse.totalStoredAmount();
         return String.format(
                 "types=%d total=%d members=%d rev=%d | windows=%d winBytes=%s winEntries=%d errors=%d",
                 types, total, warehouse.getSharedGroupWarehouses().size(), warehouse.getStorageRevision(),
@@ -111,11 +108,8 @@ public final class WarehouseSyncDebugReporter {
 
     private static S2CDebugStatsPayload buildPayload(MinecraftServer server, PlayerWarehouse warehouse) {
         WarehouseSyncStats.Snapshot stats = WarehouseSyncStats.snapshot();
-        int types = warehouse.getUnifiedStorageView().size();
-        long total = 0;
-        for (long amount : warehouse.getUnifiedStorageView().values()) {
-            total += amount;
-        }
+        int types = warehouse.totalStoredTypes();
+        long total = warehouse.totalStoredAmount();
         // 海量写入的进度（没有任务时 total = 0，客户端据此隐藏这一行）。
         StressWriteTask.Progress progress = StressWriteTask.progressOf(warehouse.getOwnerUuid());
         int stressDone = progress == null ? 0 : progress.done();

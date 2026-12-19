@@ -116,25 +116,10 @@ public class EnchantedGoldenAppleUpgrade extends UpgradeType {
     }
 
     private void autoEat(PlayerWarehouse warehouse, ServerPlayer player) {
-        List<WarehouseEntry> storage = warehouse.getStorageList();
         List<String> filters = warehouse.getFoodFilters();
         boolean blacklist = warehouse.isFoodFilterBlacklist();
 
-        WarehouseEntry bestFood = null;
-        long maxCount = 0;
-
-        for (WarehouseEntry entry : storage) {
-            ItemStack foodStack = entry.getItemStack();
-            FoodProperties food = foodStack.get(DataComponents.FOOD);
-            if (food != null) {
-                String itemId = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(foodStack.getItem())
-                        .toString();
-                if (shouldAutoEat(itemId, filters, blacklist) && entry.getCount() > maxCount) {
-                    maxCount = entry.getCount();
-                    bestFood = entry;
-                }
-            }
-        }
+        WarehouseEntry bestFood = warehouse.bestFood(new FoodMatch(List.copyOf(filters),blacklist));
 
         if (bestFood != null) {
             ItemStack extracted = WarehouseManager.takeMatching(warehouse, bestFood.getItemStack(), 1, true);
@@ -159,18 +144,15 @@ public class EnchantedGoldenAppleUpgrade extends UpgradeType {
         }
     }
 
-    private boolean shouldAutoEat(String itemId, List<String> filters, boolean blacklist) {
-        boolean match = false;
-        for (String rule : filters) {
-            if (matchRule(itemId, rule)) {
-                match = true;
-                break;
-            }
+    private record FoodMatch(List<String> filters, boolean blacklist) implements java.util.function.Predicate<ItemStack> {
+        public boolean test(ItemStack stack) {
+            String id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+            for (String rule : filters) if (matchRule(id, rule)) return !blacklist;
+            return blacklist;
         }
-        return blacklist ? !match : match;
     }
 
-    private boolean matchRule(String text, String rule) {
+    private static boolean matchRule(String text, String rule) {
         if (rule.isEmpty())
             return false;
         if (rule.startsWith("!") && rule.endsWith("!") && rule.length() > 1) {

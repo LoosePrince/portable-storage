@@ -9,17 +9,14 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import org.junit.jupiter.api.Disabled;
+import com.portablestorage.MinecraftTest;
 import org.junit.jupiter.api.Test;
 
-import net.fabricmc.fabric.api.transfer.v1.fluid.FluidConstants;
-import net.fabricmc.fabric.api.transfer.v1.fluid.FluidVariant;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtOps;
-import net.minecraft.world.level.material.Fluids;
 
-class PlayerWarehouseSchemaCompatibilityTest {
+class PlayerWarehouseSchemaCompatibilityTest extends MinecraftTest {
     @Test
     void v2NbtRoundTripKeepsStateFieldsWithoutDirtyCallbackOnLoad() {
         UUID owner = UUID.fromString("00000000-0000-0000-0000-000000000301");
@@ -76,31 +73,6 @@ class PlayerWarehouseSchemaCompatibilityTest {
         assertTrue(target.isRiftInitialized());
     }
 
-    @Disabled("需要 Minecraft 运行期注册表；保留为旧内层 schema 兼容契约，不代表 CCA 迁移路径。")
-    @Test
-    void legacyV1FluidPayloadCanStillBeReadByInnerWarehouseSchema() {
-        PlayerWarehouse warehouse = new PlayerWarehouse(UUID.randomUUID(), __ -> {
-        });
-        CompoundTag v1 = new CompoundTag();
-
-        ListTag fluids = new ListTag();
-        CompoundTag water = new CompoundTag();
-        water.putString("fluid", "minecraft:water");
-        water.putLong("amount", 3L * FluidConstants.BUCKET);
-        fluids.add(water);
-        v1.put("fluids", fluids);
-
-        warehouse.readNbt(v1, null);
-
-        assertEquals(3L * FluidConstants.BUCKET, warehouse.getFluidAmount(FluidVariant.of(Fluids.WATER)));
-
-        CompoundTag out = new CompoundTag();
-        warehouse.writeNbt(out, (net.minecraft.core.HolderLookup.Provider) null);
-        assertEquals(2, out.getInt("warehouse_schema_version").orElse(1));
-        assertTrue(out.contains("unified_storage"));
-    }
-
-    @Disabled("需要 Minecraft 运行期注册表；保留为旧内层 schema 容错契约，不代表 CCA 迁移路径。")
     @Test
     void malformedLegacyFluidEntryDoesNotThrowWhenRuntimeRegistriesAreAvailable() {
         PlayerWarehouse warehouse = new PlayerWarehouse(UUID.randomUUID(), __ -> {
@@ -114,7 +86,7 @@ class PlayerWarehouseSchemaCompatibilityTest {
         fluids.add(broken);
         v1.put("fluids", fluids);
 
-        assertDoesNotThrow(() -> warehouse.readNbt(v1, null));
+        assertDoesNotThrow(() -> warehouse.readNbt(v1, registry));
         assertTrue(warehouse.getFluidStorageMap().isEmpty());
     }
 }

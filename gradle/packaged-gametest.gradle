@@ -1,0 +1,54 @@
+// Launch the Mojang server bundle with Knot, without the development classpath.
+// Each run gets its own world. The second JVM must see what the first one saved.
+def server = providers.gradleProperty('warehouseServerJar').map { file(it) }.getOrElse(
+        new File(gradle.gradleUserHomeDir, "caches/fabric-loom/${minecraft_version}/minecraft-server.jar"))
+def runtime = configurations.runtimeClasspath
+def loader = runtime.filter { it.name.startsWith('fabric-loader-') || it.name.startsWith('asm-') || it.name.startsWith('sponge-mixin-') }
+def api = runtime.filter { it.name == "fabric-api-${fabric_version}.jar" || it.name.startsWith('fabric-gametest-api-v1-') }
+def instance = layout.buildDirectory.dir("warehouse-packaged-${UUID.randomUUID()}").get().asFile
+def tests = tasks.register('warehouseGameTestJar', Jar) {
+    from sourceSets.gametest.output
+    archiveFileName = 'warehouse-gametest.jar'
+    destinationDirectory = layout.buildDirectory.dir('gametest-mod')
+}
+def prepare = tasks.register('preparePackagedGametest', Copy) {
+    from tasks.named('jar'), tests, api
+    into new File(instance, 'mods')
+    doFirst {
+        if (!server.isFile()) throw new GradleException('Provide the Minecraft server bundle with -PwarehouseServerJar=...')
+        if (api.files.size() != 2) throw new GradleException('Fabric API and Fabric GameTest API are required')
+        // Gradle creates the Copy output directory before doFirst.
+        def settings = new File(instance, 'server.properties')
+        if (!settings.createNewFile()) throw new GradleException("Expected a fresh test directory: $instance")
+        settings.text = 'server-ip=127.0.0.1\nserver-port=0\n'
+    }
+}
+
+def boot = { String taskName, previous, boolean reopen ->
+    tasks.register(taskName, JavaExec) {
+        dependsOn previous
+        classpath = files(server, loader)
+        workingDir instance
+        mainClass = 'net.fabricmc.loader.impl.launch.knot.KnotServer'
+        args 'nogui'
+        maxHeapSize = '1G'
+        timeout = java.time.Duration.ofMinutes(3)
+        def report = new File(instance, "${taskName}.xml")
+        systemProperty 'fabric-api.gametest', 'true'
+        systemProperty 'fabric-api.gametest.report-file', report.absolutePath
+        systemProperty 'warehouse.test.reopen', reopen
+        doLast {
+            // A server can exit with status zero without ever starting the tests.
+            if (!report.isFile() || !report.text.contains('warehouse_game_test_persist_and_extract') ||
+                    report.text.contains('<failure') || report.text.contains('<error')) {
+                throw new GradleException("Missing or unsuccessful packaged tests: $report")
+            }
+            logger.lifecycle("Packaged server GameTest report: $report")
+        }
+    }
+}
+def first = boot('startPackagedGametest', prepare, false)
+boot('runPackagedGametest', first, true).configure {
+    group = 'verification'
+    description = 'Run Fabric GameTests twice on the packaged mod and verify saved inventory after restart.'
+}

@@ -18,6 +18,8 @@ import com.portablestorage.util.FakePlayerUtils;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import com.portablestorage.storage.world.WorldDirectory;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.players.NameAndId;
@@ -63,6 +65,12 @@ public class PortableStorage implements ModInitializer {
         ModNetworking.registerC2SPayloads();
         ModNetworking.registerS2CPayloads();
         ModNetworking.registerServerReceivers();
+        ServerLifecycleEvents.SERVER_STARTING.register(WorldDirectory::start);
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> WorldDirectory.get(server).stopping());
+        ServerLifecycleEvents.BEFORE_SAVE.register((server, flush, force) -> WorldDirectory.get(server).beforeSave(flush));
+        ServerLifecycleEvents.AFTER_SAVE.register((server, flush, force) -> WorldDirectory.get(server).afterSave());
+        ServerLifecycleEvents.SERVER_STOPPED.register(WorldDirectory::stop);
+        com.portablestorage.testing.WarehouseTrials.register();
         PlayerDeathEventHandler.register();
         com.portablestorage.event.WarehouseActivationHandler.register();
         com.portablestorage.event.SpaceRiftEventHandler.register();
@@ -146,7 +154,7 @@ public class PortableStorage implements ModInitializer {
                     continue;
                 }
                 var warehouse = com.portablestorage.storage.service.WarehouseService.get(player);
-                if (warehouse != null && warehouse.isEnabled()) {
+                if (warehouse != null && warehouse.isEnabled() && warehouse.writable()) {
                     for (java.util.Map.Entry<Identifier, ItemStack> entry : warehouse.getUpgradeStorage().entrySet()) {
                         com.portablestorage.upgrade.UpgradeType type = com.portablestorage.upgrade.UpgradeRegistry
                                 .get(entry.getKey());
@@ -175,6 +183,7 @@ public class PortableStorage implements ModInitializer {
             var player = handler.getPlayer();
             if (player != null) {
                 // 先清理同步游标，避免同一 UUID 重连时沿用上一次会话的版本号。
+                WorldDirectory.get(server).disconnect(player.getUUID());
                 com.portablestorage.storage.sync.WarehouseWindowService.onPlayerDisconnect(player.getUUID());
                 if (FakePlayerUtils.isFakePlayer(player)) {
                     CompatibilityDebug.log("lifecycle", () -> "skipped fake player disconnect handling: " + player.getClass().getName());
