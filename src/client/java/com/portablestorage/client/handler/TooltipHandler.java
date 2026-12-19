@@ -7,7 +7,6 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Function;
 
 import com.portablestorage.component.ModComponents;
 import com.portablestorage.component.PlayerWarehouse;
@@ -18,15 +17,13 @@ import com.portablestorage.util.WarehouseConstants;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.inventory.Slot;
-import net.minecraft.world.item.ItemStack;
 
 public class TooltipHandler {
 
-    public static boolean handleTooltip(AbstractContainerScreen<?> screen, GuiGraphicsExtractor graphics, Slot hoveredSlot,
-            int x, int y, Function<ItemStack, List<Component>> tooltipProvider) {
+    public static boolean handleTooltip(GuiGraphicsExtractor graphics, Slot hoveredSlot, int x, int y) {
         if (hoveredSlot instanceof com.portablestorage.upgrade.UpgradeSlot) {
             return true; // Cancel original tooltip
         }
@@ -52,7 +49,7 @@ public class TooltipHandler {
 
                 if (actualIndex >= 0 && actualIndex < entries.size()) {
                     WarehouseEntry entry = entries.get(actualIndex);
-                    List<Component> tooltip = new ArrayList<>(tooltipProvider.apply(hoveredSlot.getItem()));
+                    List<Component> tooltip = new ArrayList<>(Screen.getTooltipFromItem(Minecraft.getInstance(), hoveredSlot.getItem()));
 
                     boolean hasCustomInfo = false;
                     int insertIndex = 1;

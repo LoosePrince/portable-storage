@@ -5,7 +5,7 @@ name: build
 on:
   push:
     branches:
-      - 26.3
+      - 26.4
     paths-ignore:
       - '**/*.md'
       - '.github/workflows/**'
@@ -132,7 +132,7 @@ jobs:
           files: build/libs/portablestorage-${{ needs.build.outputs.new_version }}.jar
           
           # 版本信息
-          name: Portable Storage ${{ needs.build.outputs.new_version }} [Fabric ${{ needs.build.outputs.minecraft_version }}]
+          name: Portable Storage ${{ needs.build.outputs.new_version }} [Fabric 26.4 / 26.4.1]
           version: ${{ needs.build.outputs.new_version }}
           version-type: release
           changelog: ${{ needs.build.outputs.changelog }}
@@ -141,7 +141,7 @@ jobs:
           loaders: fabric
           environment: 'client | server'
           curseforge-environment: 'client | server'
-          game-versions: ${{ needs.build.outputs.minecraft_version }}
+          game-versions: 26.4, 26.4.1
           java: 25
           dependencies: |
             dev.isxander.yacl3(optional){modrinth:yacl}{curseforge:yacl}

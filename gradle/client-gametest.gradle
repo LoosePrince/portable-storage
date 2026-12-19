@@ -1,0 +1,30 @@
+// Runs the real client in an isolated directory; no development saves are touched.
+sourceSets {
+    clientGametest {
+        compileClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.client.output + sourceSets.client.runtimeClasspath
+    }
+}
+
+// Keep the driver compiling in headless CI without trying to create a game window.
+tasks.named('check') {
+    dependsOn tasks.named('clientGametestClasses')
+}
+
+loom {
+    mods {
+        portablestorage_client_gametest {
+            sourceSet sourceSets.clientGametest
+        }
+    }
+    runs {
+        clientGametest {
+            client()
+            source sourceSets.clientGametest
+            programArgs '--width', '1024', '--height', '768'
+            runDir("build/warehouse-client-gametest-${project.minecraft_version}")
+            vmArg '-Dfabric.client.gametest'
+            vmArg '-Dfabric.client.gametest.modid=portablestorage_client_gametest'
+        }
+    }
+}

@@ -9,6 +9,8 @@ import com.portablestorage.client.gui.WarehouseWidget;
 import com.portablestorage.config.ModConfig;
 import com.portablestorage.component.ModComponents;
 import com.portablestorage.component.PlayerWarehouse;
+import com.portablestorage.item.StorageKeyItem;
+import com.portablestorage.item.WarehouseTrialItem;
 import com.portablestorage.network.ModClientNetworking;
 import com.portablestorage.network.OpenCraftingPayload;
 import com.portablestorage.screen.BoundBarrelScreen;
@@ -21,14 +23,26 @@ import com.portablestorage.util.WarehouseSetting;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.core.registries.BuiltInClientRegistries;
+import net.minecraft.client.core.registries.ClientRegistries;
 import net.minecraft.client.gui.screens.MenuScreens;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.MenuAccess;
 import net.minecraft.client.input.KeyEvent;
-import net.minecraft.client.renderer.entity.EntityRenderers;
+import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.MenuType;
 
 public class PortableStorageClient implements ClientModInitializer {
     public static KeyMapping openCraftingKey;
@@ -41,11 +55,22 @@ public class PortableStorageClient implements ClientModInitializer {
     public void onInitializeClient() {
         ModComponents.setClientWarehouseProvider(ClientWarehouseState::current);
         ModClientNetworking.registerClientReceivers();
+        ItemTooltipCallback.EVENT.register((stack, context, flags, tooltip) -> {
+            if (stack.getOrDefault(net.minecraft.core.component.DataComponents.TOOLTIP_DISPLAY,
+                    net.minecraft.world.item.component.TooltipDisplay.DEFAULT).hideTooltip()) {
+                return;
+            }
+            if (stack.getItem() instanceof StorageKeyItem key) {
+                key.appendTooltip(stack, tooltip::add);
+            } else if (stack.getItem() instanceof WarehouseTrialItem trial) {
+                trial.appendTooltip(tooltip::add);
+            }
+        });
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> ClientWarehouseState.onPlayReady(client));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> ClientWarehouseState.clear());
-        MenuScreens.register(ModScreenHandlers.CRAFTING_WAREHOUSE, CraftingWarehouseScreen::new);
-        MenuScreens.register(ModScreenHandlers.BOUND_BARREL, BoundBarrelScreen::new);
-        MenuScreens.register(ModScreenHandlers.TOOL_WAREHOUSE, com.portablestorage.screen.ToolWarehouseScreen::new);
+        registerMenuScreen(ModScreenHandlers.CRAFTING_WAREHOUSE, CraftingWarehouseScreen::new);
+        registerMenuScreen(ModScreenHandlers.BOUND_BARREL, BoundBarrelScreen::new);
+        registerMenuScreen(ModScreenHandlers.TOOL_WAREHOUSE, com.portablestorage.screen.ToolWarehouseScreen::new);
 
         var keyCategory = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(PortableStorage.MOD_ID, "key_category"));
 
@@ -95,8 +120,22 @@ public class PortableStorageClient implements ClientModInitializer {
         });
 
         // 注册复制体渲染器
-        EntityRenderers.register(com.portablestorage.entity.ModEntities.RIFT_AVATAR,
+        registerEntityRenderer(com.portablestorage.entity.ModEntities.RIFT_AVATAR,
                 com.portablestorage.client.renderer.RiftAvatarRenderer::new);
+    }
+
+    private static <M extends AbstractContainerMenu, S extends Screen & MenuAccess<M>> void registerMenuScreen(
+            MenuType<M> menuType, MenuScreens.ScreenConstructor<M, S> screenConstructor) {
+        Registry.register(BuiltInClientRegistries.MENU_SCREEN,
+                ResourceKey.create(ClientRegistries.MENU_SCREEN, BuiltInRegistries.MENU.getKey(menuType)),
+                screenConstructor);
+    }
+
+    private static <T extends Entity> void registerEntityRenderer(EntityType<T> entityType,
+            EntityRendererProvider<T> rendererProvider) {
+        Registry.register(BuiltInClientRegistries.ENTITY_RENDERER,
+                ResourceKey.create(ClientRegistries.ENTITY_RENDERER, BuiltInRegistries.ENTITY_TYPE.getKey(entityType)),
+                rendererProvider);
     }
 
     public static boolean matchesToggleWarehouseFoldKey(KeyEvent event) {

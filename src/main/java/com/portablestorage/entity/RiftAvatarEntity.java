@@ -97,11 +97,6 @@ public class RiftAvatarEntity extends LivingEntity {
     }
 
     @Override
-    public boolean canBeAffected(MobEffectInstance effect) {
-        return true;
-    }
-
-    @Override
     public boolean isPushable() {
         return false;
     }

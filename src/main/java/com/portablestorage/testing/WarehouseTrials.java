@@ -6,7 +6,6 @@ import com.portablestorage.engine.MvWarehouseStore;
 import com.portablestorage.item.WarehouseDebugItems;
 import com.portablestorage.storage.sync.WarehouseSyncStats;
 import com.portablestorage.storage.world.WorldDirectory;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.management.ManagementFactory;
@@ -24,9 +23,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.permission.v1.PermissionContext;
+import net.fabricmc.fabric.api.permission.v1.PermissionPredicates;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -42,7 +44,8 @@ public final class WarehouseTrials {
 
     public static void register() {
         CommandRegistrationCallback.EVENT.register((dispatcher, registries, environment) -> dispatcher.register(
-                Commands.literal("pslab").requires(source -> source.getPlayer() != null && allowed(source.getPlayer()))
+                Commands.literal("pslab").requires(PermissionPredicates.custom(context ->
+                        context.get(PermissionContext.ENTITY) instanceof ServerPlayer player && allowed(player), true))
                         .then(Commands.literal("kit").executes(context -> {
                             var player = context.getSource().getPlayerOrException();
                             int free = 0;
@@ -65,8 +68,8 @@ public final class WarehouseTrials {
                         .then(Commands.literal("cancel").executes(context -> finish(context.getSource().getPlayerOrException(), "cancelled", "", false)))
                         .then(Commands.literal("pass").executes(context -> finish(context.getSource().getPlayerOrException(), "manual_pass", "", true)))
                         .then(Commands.literal("fail").executes(context -> finish(context.getSource().getPlayerOrException(), "manual_fail", "", true))
-                                .then(Commands.argument("note", StringArgumentType.greedyString()).executes(context -> finish(
-                                        context.getSource().getPlayerOrException(), "manual_fail", StringArgumentType.getString(context, "note"), true))))));
+                                .then(Commands.argument("note", StringArgument.greedyString()).executes(context -> finish(
+                                        context.getSource().getPlayerOrException(), "manual_fail", StringArgument.getString(context, "note"), true))))));
         ServerTickEvents.END_SERVER_TICK.register(WarehouseTrials::tick);
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             var run = RUNS.remove(server);

@@ -35,19 +35,20 @@ public abstract class AbstractCraftingMenuMixin {
     }
 
     @Redirect(method = "addCraftingGridSlots", at = @At(value = "NEW", target = "net/minecraft/world/inventory/Slot"))
-    private Slot remapCraftingSlotsForInventory(Container container, int index, int x, int y) {
+    private Slot remapCraftingSlotsForInventory(Container container, int index, int x, int y,
+            Slot.Section section) {
         if ((Object) this instanceof InventoryMenu && container instanceof CraftingContainer) {
             Player owner = InventoryMenuHelper.CURRENT_INVENTORY_OWNER.get();
             if (owner != null && FakePlayerUtils.isFakePlayer(owner)) {
-                return new Slot(container, index, x, y);
+                return new Slot(container, index, x, y, section);
             }
             int newIndex = switch (index) {
                 case 2 -> 3;
                 case 3 -> 4;
                 default -> index;
             };
-            return new Slot(container, newIndex, x, y);
+            return new Slot(container, newIndex, x, y, section);
         }
-        return new Slot(container, index, x, y);
+        return new Slot(container, index, x, y, section);
     }
 }

@@ -19,9 +19,10 @@ import com.portablestorage.util.WarehouseConstants;
 import mezz.jei.api.IModPlugin;
 import mezz.jei.api.JeiPlugin;
 import mezz.jei.api.constants.RecipeTypes;
-import mezz.jei.api.gui.ingredient.IRecipeSlotsView;
+import mezz.jei.api.recipe.transfer.IRecipeTransferContext;
 import mezz.jei.api.recipe.transfer.IRecipeTransferError;
 import mezz.jei.api.recipe.transfer.IRecipeTransferHandler;
+import mezz.jei.api.recipe.transfer.RecipeTransferResult;
 import mezz.jei.api.recipe.types.IRecipeType;
 import mezz.jei.api.registration.IGuiHandlerRegistration;
 import mezz.jei.api.registration.IRecipeTransferRegistration;
@@ -128,17 +129,12 @@ public class PortableStorageJeiPlugin implements IModPlugin {
 
         @Override
         @Nullable
-        public IRecipeTransferError transferRecipe(T container, RecipeHolder<CraftingRecipe> recipeHolder,
-                IRecipeSlotsView recipeSlots, Player player, boolean maxStack, boolean doTransfer) {
+        public IRecipeTransferError transferRecipe(
+                IRecipeTransferContext<RecipeHolder<CraftingRecipe>, T> context, boolean doTransfer) {
             if (doTransfer) {
-                String recipeId = recipeHolder.id().toString();
-                if (recipeId.contains(" / ")) {
-                    recipeId = recipeId.substring(recipeId.indexOf(" / ") + 3);
-                }
-                if (recipeId.endsWith("]")) {
-                    recipeId = recipeId.substring(0, recipeId.length() - 1);
-                }
-                ClientPlayNetworking.send(new C2SRecipeTransferPayload(recipeId, maxStack));
+                String recipeId = context.getRecipe().id().identifier().toString();
+                ClientPlayNetworking.send(new C2SRecipeTransferPayload(recipeId, context.isMaxTransfer()));
+                context.completeRecipeTransfer(RecipeTransferResult.SUCCESS);
             }
             return null;
         }

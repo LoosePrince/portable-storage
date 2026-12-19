@@ -104,7 +104,7 @@ public class WarehouseMenuHandler {
             final int currentRow = row;
             for (int col = 0; col < WarehouseConstants.SLOTS_PER_ROW; col++) {
                 accessor.invokeAddSlot(
-                        new Slot(warehouse, col + row * WarehouseConstants.SLOTS_PER_ROW, startX, startY) {
+                        new Slot(warehouse, col + row * WarehouseConstants.SLOTS_PER_ROW, startX, startY, Slot.Section.CONTAINER) {
                             @Override
                             public ItemStack getItem() {
                                 // 该仓库槽位是仅为了保持客户端/服务端槽位索引一致而注入的“幻影”槽位。
@@ -156,7 +156,7 @@ public class WarehouseMenuHandler {
                 + (owner == null ? "none" : owner.getClass().getName()));
         for (int i = 0; i < extraIndices.length; i++) {
             final int idx = extraIndices[i];
-            accessor.invokeAddSlot(new Slot(craftSlots, idx, positions[i][0], positions[i][1]) {
+            accessor.invokeAddSlot(new Slot(craftSlots, idx, positions[i][0], positions[i][1], Slot.Section.INPUT) {
                 @Override
                 public boolean isActive() {
                     return WarehouseUtils.is3x3Enabled(owner);

@@ -7,7 +7,6 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
 import com.portablestorage.storage.service.WarehouseService;
@@ -18,9 +17,13 @@ import com.portablestorage.logic.WarehouseManager;
 import com.portablestorage.upgrade.UpgradeRegistry;
 import com.portablestorage.upgrade.UpgradeType;
 
+import net.fabricmc.fabric.api.permission.v1.PermissionContext;
+import net.fabricmc.fabric.api.permission.v1.PermissionPredicates;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
+import net.minecraft.commands.arguments.StringArgument;
+import net.minecraft.commands.suggestions.SuggestionProviders;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
@@ -42,14 +45,13 @@ public class PortableStorageCommand {
      */
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("portablestorage")
-                // 仅允许 4 级 OP 玩家执行（与前面的服务端权限检查语义一致）
-                .requires(source -> {
-                    ServerPlayer player = source.getPlayer();
-                    if (player == null) {
+                // Preserve the player-only OP check; 26.4 command trees require serializable predicates.
+                .requires(PermissionPredicates.custom(context -> {
+                    if (!(context.get(PermissionContext.ENTITY) instanceof ServerPlayer player)) {
                         return false;
                     }
-                    return source.getServer().getPlayerList().isOp(new NameAndId(player.getGameProfile()));
-                })
+                    return player.level().getServer().getPlayerList().isOp(new NameAndId(player.getGameProfile()));
+                }, true))
                 .executes(context -> {
                     // 显示帮助信息
                     context.getSource().sendSuccess(() -> Component.literal("Portable Storage 命令帮助:\n" +
@@ -69,31 +71,31 @@ public class PortableStorageCommand {
                         .then(Commands.argument("player", EntityArgument.player())
                                 .executes(context -> countItems(context, EntityArgument.getPlayer(context, "player")))))
                 .then(Commands.literal("upgrade")
-                        .then(Commands.argument("upgradeId", StringArgumentType.word())
+                        .then(Commands.argument("upgradeId", StringArgument.word())
                                 .suggests(SUGGEST_UPGRADE_IDS)
                                 .then(Commands.literal("enable")
                                         .executes(context -> toggleUpgrade(
                                                 context,
                                                 context.getSource().getPlayerOrException(),
-                                                StringArgumentType.getString(context, "upgradeId"),
+                                                StringArgument.getString(context, "upgradeId"),
                                                 true))
                                         .then(Commands.argument("player", EntityArgument.player())
                                                 .executes(context -> toggleUpgrade(
                                                         context,
                                                         EntityArgument.getPlayer(context, "player"),
-                                                        StringArgumentType.getString(context, "upgradeId"),
+                                                        StringArgument.getString(context, "upgradeId"),
                                                         true))))
                                 .then(Commands.literal("disable")
                                         .executes(context -> toggleUpgrade(
                                                 context,
                                                 context.getSource().getPlayerOrException(),
-                                                StringArgumentType.getString(context, "upgradeId"),
+                                                StringArgument.getString(context, "upgradeId"),
                                                 false))
                                         .then(Commands.argument("player", EntityArgument.player())
                                                 .executes(context -> toggleUpgrade(
                                                         context,
                                                         EntityArgument.getPlayer(context, "player"),
-                                                        StringArgumentType.getString(context, "upgradeId"),
+                                                        StringArgument.getString(context, "upgradeId"),
                                                         false))))))
                 .then(Commands.literal("drop")
                         .executes(context -> startDrop(context, context.getSource().getPlayerOrException()))
@@ -476,13 +478,14 @@ public class PortableStorageCommand {
      * 升级ID建议提供器
      * 只提供简写格式（不包含命名空间）
      */
-    private static final SuggestionProvider<CommandSourceStack> SUGGEST_UPGRADE_IDS = (context, builder) -> {
-        List<UpgradeType> upgrades = UpgradeRegistry.getAllUpgrades();
-        for (UpgradeType upgrade : upgrades) {
-            // 只提供简写格式（路径部分）
-            String shortId = upgrade.getId().getPath();
-            builder.suggest(shortId);
-        }
-        return builder.buildFuture();
-    };
+    private static final SuggestionProvider<CommandSourceStack> SUGGEST_UPGRADE_IDS =
+            SuggestionProviders.serverOnly((server, context, builder) -> {
+                List<UpgradeType> upgrades = UpgradeRegistry.getAllUpgrades();
+                for (UpgradeType upgrade : upgrades) {
+                    // 只提供简写格式（路径部分）
+                    String shortId = upgrade.getId().getPath();
+                    builder.suggest(shortId);
+                }
+                return builder.buildFuture();
+            });
 }

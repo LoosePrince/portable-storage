@@ -16,6 +16,9 @@ public interface ScreenAccessor {
     @Invoker("addRenderableWidget")
     <T extends GuiEventListener & Renderable & net.minecraft.client.gui.narration.NarratableEntry> T invokeAddRenderableWidget(T widget);
 
+    @Invoker("rebuildWidgets")
+    void portablestorage$rebuildWidgets();
+
     @Accessor("renderables")
     java.util.List<Renderable> portablestorage$getRenderables();
 }

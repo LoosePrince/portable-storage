@@ -11,16 +11,13 @@ import com.portablestorage.PortableStorageClient;
 import com.portablestorage.client.gui.QuickToolClientState;
 import com.portablestorage.client.gui.WarehouseScreen;
 import com.portablestorage.client.gui.WarehouseWidget;
-import com.portablestorage.client.handler.TooltipHandler;
 import com.portablestorage.handler.WarehouseMenuHandler;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
-import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
-import net.minecraft.world.inventory.Slot;
 
 @Mixin(AbstractContainerScreen.class)
 public abstract class AbstractContainerScreenMixin implements WarehouseScreen {
@@ -60,16 +57,6 @@ public abstract class AbstractContainerScreenMixin implements WarehouseScreen {
     protected void onRemoved(CallbackInfo ci) {
         if (warehouseWidget != null)
             warehouseWidget.removed();
-    }
-
-    @Inject(method = "extractSlot", at = @At("HEAD"), cancellable = true)
-    private void onRenderSlot(GuiGraphicsExtractor graphics, Slot slot, int mouseX, int mouseY, CallbackInfo ci) {
-        if (slot.container instanceof com.portablestorage.component.PlayerWarehouse
-                || slot instanceof com.portablestorage.upgrade.UpgradeSlot) {
-            if (warehouseWidget == null || !warehouseWidget.shouldShow()) {
-                ci.cancel();
-            }
-        }
     }
 
     @Inject(method = "mouseClicked", at = @At("HEAD"), cancellable = true)
@@ -124,42 +111,19 @@ public abstract class AbstractContainerScreenMixin implements WarehouseScreen {
         }
     }
 
-    @Inject(method = "extractContents", at = @At("RETURN"))
-    private void onExtractContentsReturn(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a, CallbackInfo ci) {
-        if (warehouseWidget != null && warehouseWidget.shouldShow()) {
-            warehouseWidget.renderItemOverlaysBeforeCarried(graphics);
-        }
-    }
-
-    @Inject(method = "extractTooltip", at = @At("HEAD"), cancellable = true)
-    private void onRenderTooltip(GuiGraphicsExtractor graphics, int mouseX, int mouseY, CallbackInfo ci) {
+    @Inject(method = "extractContents", at = @At("HEAD"))
+    private void onExtractContentsHead(GuiGraphicsExtractor graphics, CallbackInfo ci) {
         if (warehouseWidget != null) {
-            warehouseWidget.renderTooltipOverlays(graphics, mouseX, mouseY);
-        }
-
-        AbstractContainerScreen<?> screen = (AbstractContainerScreen<?>) (Object) this;
-        AbstractContainerScreenAccessor accessor = (AbstractContainerScreenAccessor) screen;
-        Slot hoveredSlot = accessor.portablestorage$getHoveredSlot();
-        if (TooltipHandler.handleTooltip(screen, graphics, hoveredSlot, mouseX, mouseY,
-                stack -> net.minecraft.client.gui.screens.Screen.getTooltipFromItem(Minecraft.getInstance(), stack))) {
-            ci.cancel();
+            warehouseWidget.renderBackground(graphics, graphics.mouseX(), graphics.mouseY());
         }
     }
 
-    @Inject(method = "extractRenderState", at = @At("HEAD"))
-    private void onExtractRenderStateHead(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a, CallbackInfo ci) {
-        if ((Object) this instanceof InventoryScreen) {
-            return;
-        }
-        if (warehouseWidget != null && warehouseWidget.shouldShow()) {
-            warehouseWidget.renderBackground(graphics, mouseX, mouseY);
-        }
-    }
-
-    @Inject(method = "extractRenderState", at = @At("RETURN"))
-    private void onRenderReturn(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a, CallbackInfo ci) {
-        if (warehouseWidget != null && warehouseWidget.shouldShow()) {
-            warehouseWidget.renderOverlays(graphics, mouseX, mouseY, a);
+    @Inject(method = "extractContents", at = @At("RETURN"))
+    private void onExtractContentsReturn(GuiGraphicsExtractor graphics, CallbackInfo ci) {
+        if (warehouseWidget != null) {
+            warehouseWidget.renderItemOverlaysBeforeCarried(graphics);
+            warehouseWidget.renderTooltipOverlays(graphics, graphics.mouseX(), graphics.mouseY());
+            warehouseWidget.renderOverlays(graphics, graphics.mouseX(), graphics.mouseY(), graphics.partialTicks());
         }
     }
 }

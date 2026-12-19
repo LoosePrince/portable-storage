@@ -10,7 +10,7 @@ import com.portablestorage.upgrade.ToolUpgrade;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.gui.GuiPipeline;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.ItemStack;
 
@@ -128,7 +128,7 @@ public final class QuickToolClientState {
         for (int i = 0; i < DISPLAY_SLOT_COUNT; i++) {
             int slotX = i * SLOT_SIZE;
             if (i > 0) {
-                graphics.blit(RenderPipelines.GUI_TEXTURED, SLOT_TEXTURE, slotX, 0, 0, 0, SLOT_SIZE, SLOT_SIZE, SLOT_SIZE,
+                graphics.blit(GuiPipeline.TEXTURED, SLOT_TEXTURE, slotX, 0, 0, 0, SLOT_SIZE, SLOT_SIZE, SLOT_SIZE,
                         SLOT_SIZE, SLOT_SIZE, SLOT_SIZE);
                 ItemStack stack = warehouse.getToolSlotStack(i - 1);
                 if (!stack.isEmpty()) {

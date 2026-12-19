@@ -33,12 +33,13 @@ import com.portablestorage.util.WarehouseUtils;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiPipeline;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.gui.components.inventory.SlotWidget;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
-import net.minecraft.client.input.CharacterEvent;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -96,24 +97,18 @@ public class WarehouseWidget {
     }
 
     public void init() {
-        if (!shouldShow()) return;
+        this.searchBox = null;
+        this.lastEnabledStatus = shouldShow();
+        this.lastWorkbenchStatus = screen instanceof InventoryScreen
+                && WarehouseUtils.is3x3Enabled(Minecraft.getInstance().player);
+        if (!lastEnabledStatus) return;
 
-        var player = Minecraft.getInstance().player;
-        if (player == null) return;
-
-        this.lastWorkbenchStatus = WarehouseUtils.is3x3Enabled(player);
-        this.lastEnabledStatus = warehouse.isEnabled();
-
-        if (warehouse.isEnabled()) {
-            int rows = warehouse.isFolded() ? 0 : warehouse.getVisibleRows();
-            updateSlotPositions();
-            adjustScreenPosition(rows);
-            initSearchBox();
-        }
-
-        if (this.lastWorkbenchStatus && screen instanceof InventoryScreen) {
+        updateSlotPositions();
+        if (lastWorkbenchStatus) {
             initCraftingPositions();
         }
+        refreshPosition();
+        initSearchBox();
     }
 
     private void initCraftingPositions() {
@@ -208,6 +203,9 @@ public class WarehouseWidget {
                 }
             }
         }
+
+        // SlotWidget instances cache the absolute screen position and group bounds.
+        screenAccessor.portablestorage$updateSlotWidgets();
     }
 
     private void initSearchBox() {
@@ -233,7 +231,7 @@ public class WarehouseWidget {
         this.searchBox.setTextColor(0xFFFFFFFF);
         this.searchBox.setTextColorUneditable(0xFFFFFFFF);
         this.searchBox.setHint(Component.translatable("gui.portablestorage.search").withStyle(style -> style.withColor(0x666666)));
-        this.searchBox.visible = !warehouse.isFolded();
+        this.searchBox.setVisible(!warehouse.isFolded());
         this.searchBox.active = !warehouse.isFolded();
         this.searchBox.setValue(warehouse.getSearchText());
 
@@ -274,10 +272,15 @@ public class WarehouseWidget {
     }
 
     public void renderOverlays(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        if (!shouldShow()) return;
+        boolean craftingEnabled = screen instanceof InventoryScreen
+                && WarehouseUtils.is3x3Enabled(Minecraft.getInstance().player);
+        if (shouldShow() != lastEnabledStatus || craftingEnabled != lastWorkbenchStatus) {
+            refreshScreen();
+            return;
+        }
+        if (!lastEnabledStatus) return;
 
         updateFrozenMode();
-        checkRefreshNeeded();
         flushDebouncedSearchPacket();
         updateSearchBoxState();
     }
@@ -360,7 +363,7 @@ public class WarehouseWidget {
         int cy = screenAccessor.portablestorage$getTopPos() + WarehouseConstants.CRAFT_3X3_Y - 1;
         for (int row = 0; row < 3; row++) {
             for (int col = 0; col < 3; col++) {
-                graphics.blit(net.minecraft.client.renderer.RenderPipelines.GUI_TEXTURED, WAREHOUSE_SLOT_TEXTURE, cx + col * 18, cy + row * 18,
+                graphics.blit(GuiPipeline.TEXTURED, WAREHOUSE_SLOT_TEXTURE, cx + col * 18, cy + row * 18,
                         0, 0, 18, 18, 18, 18, 18, 18);
             }
         }
@@ -376,19 +379,12 @@ public class WarehouseWidget {
         }
     }
 
-    private void checkRefreshNeeded() {
-        Minecraft minecraft = Minecraft.getInstance();
-        if (warehouse.isEnabled() != lastEnabledStatus || WarehouseUtils.is3x3Enabled(minecraft.player) != lastWorkbenchStatus) {
-            refreshScreen();
-        }
-    }
-
     private void refreshScreen() {
         Minecraft minecraft = Minecraft.getInstance();
         if (screen instanceof InventoryScreen) {
             ClientScreens.show(minecraft, new InventoryScreen(minecraft.player));
         } else {
-            screen.init(minecraft.getWindow().getGuiScaledWidth(), minecraft.getWindow().getGuiScaledHeight());
+            ((ScreenAccessor) screen).portablestorage$rebuildWidgets();
         }
     }
 
@@ -404,12 +400,6 @@ public class WarehouseWidget {
             sendSearchTextToServer(pendingSearchText);
             pendingSearchText = null;
         }
-    }
-
-    public boolean tryConsumeCharForSearch(CharacterEvent event) {
-        if (!shouldShow() || warehouse.isFolded()) return false;
-        if (this.searchBox == null || !this.searchBox.isVisible() || !this.searchBox.active || !this.searchBox.isFocused()) return false;
-        return this.searchBox.charTyped(event);
     }
 
     /**
@@ -428,7 +418,7 @@ public class WarehouseWidget {
             this.searchBox.setY(screenAccessor.portablestorage$getTopPos()
                     + WarehouseConstants.getWarehouseYOffset(warehouse.getVisibleRows(), imageHeight, warehouse.isFolded())
                     + WarehouseConstants.SEARCH_BOX_Y_OFFSET + WarehouseConstants.SEARCH_BOX_INNER_OFFSET);
-            this.searchBox.visible = !warehouse.isFolded();
+            this.searchBox.setVisible(!warehouse.isFolded());
             this.searchBox.active = !warehouse.isFolded();
         }
     }
@@ -773,7 +763,13 @@ public class WarehouseWidget {
         if (shouldShow() && !warehouse.isFolded()) {
             Minecraft minecraft = Minecraft.getInstance();
             if (minecraft.options.keyDrop.matches(event)) {
-                Slot hSlot = ((AbstractContainerScreenAccessor) screen).portablestorage$getHoveredSlot();
+                AbstractContainerScreenAccessor screenAccessor =
+                        (AbstractContainerScreenAccessor) screen;
+                SlotWidget selectedWidget = screenAccessor.portablestorage$getFocusedSlotWidget();
+                if (selectedWidget == null) {
+                    selectedWidget = screenAccessor.portablestorage$getHoveredSlotWidget();
+                }
+                Slot hSlot = selectedWidget == null ? null : selectedWidget.slot();
                 if (hSlot != null && hSlot.container instanceof PlayerWarehouse && hSlot.hasItem()) {
                     ItemStack stack = hSlot.getItem();
                     if (WarehouseManager.isVirtualFluid(stack.getItem())) {

@@ -22,6 +22,9 @@ public final class RecipeStock {
     private CompletableFuture<List<Row>> loading;
     private boolean loaded;
 
+    // Candidate enumeration must include custom ingredient item types; display() is not
+    // an exhaustive matching API. Keep this compatibility call until an equivalent exists.
+    @SuppressWarnings("deprecation")
     public RecipeStock(PlayerWarehouse warehouse, List<Ingredient> ingredients, Collection<ItemStack> grid) {
         members = warehouse.getSharedGroupWarehouses();
         world = warehouse.ledger().world();

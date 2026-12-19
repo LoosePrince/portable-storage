@@ -1,8 +1,10 @@
 package com.portablestorage.mixin.client;
 
+import net.minecraft.client.gui.components.inventory.SlotWidget;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
+import org.spongepowered.asm.mixin.gen.Invoker;
 
 @Mixin(AbstractContainerScreen.class)
 public interface AbstractContainerScreenAccessor {
@@ -21,12 +23,15 @@ public interface AbstractContainerScreenAccessor {
     @Accessor("imageHeight")
     int portablestorage$getImageHeight();
 
-    @Accessor("imageHeight")
-    void portablestorage$setImageHeight(int imageHeight);
-
     @Accessor("imageWidth")
     int portablestorage$getImageWidth();
 
-    @Accessor("hoveredSlot")
-    net.minecraft.world.inventory.Slot portablestorage$getHoveredSlot();
+    @Invoker("updateSlotWidgets")
+    void portablestorage$updateSlotWidgets();
+
+    @Invoker("getHoveredSlot")
+    SlotWidget portablestorage$getHoveredSlotWidget();
+
+    @Invoker("getFocusedSlotWidget")
+    SlotWidget portablestorage$getFocusedSlotWidget();
 }

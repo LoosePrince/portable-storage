@@ -12,7 +12,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.gui.GuiPipeline;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.ItemStack;
@@ -729,7 +729,7 @@ public class WarehouseRenderer {
         private static void blitRegion(GuiGraphicsExtractor graphics, Identifier texture, int x, int y, int u, int v,
                         int width, int height, int regionWidth, int regionHeight, int textureWidth,
                         int textureHeight) {
-                graphics.blit(RenderPipelines.GUI_TEXTURED, texture, x, y, u, v, width, height, regionWidth,
+                graphics.blit(GuiPipeline.TEXTURED, texture, x, y, u, v, width, height, regionWidth,
                                 regionHeight, textureWidth, textureHeight);
         }
 

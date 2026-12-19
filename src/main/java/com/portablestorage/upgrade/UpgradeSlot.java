@@ -18,7 +18,7 @@ public class UpgradeSlot extends Slot {
     private final int visualIndex;
 
     public UpgradeSlot(PlayerWarehouse warehouse, int visualIndex, int x, int y) {
-        super(warehouse.upgradeContainer, visualIndex, x, y);
+        super(warehouse.upgradeContainer, visualIndex, x, y, Slot.Section.CONTAINER);
         this.warehouse = warehouse;
         this.visualIndex = visualIndex;
     }

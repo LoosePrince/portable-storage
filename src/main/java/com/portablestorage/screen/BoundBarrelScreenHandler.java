@@ -23,19 +23,19 @@ public class BoundBarrelScreenHandler extends AbstractContainerMenu {
 
         // Bound Barrel Inventory (5 slots)
         for (int i = 0; i < 5; ++i) {
-            this.addSlot(new Slot(container, i, 44 + i * 18, 20));
+            this.addSlot(new Slot(container, i, 44 + i * 18, 20, Slot.Section.CONTAINER));
         }
 
         // Player Inventory
         for (int i = 0; i < 3; ++i) {
             for (int j = 0; j < 9; ++j) {
-                this.addSlot(new Slot(playerInventory, j + i * 9 + 9, 8 + j * 18, 51 + i * 18));
+                this.addSlot(new Slot(playerInventory, j + i * 9 + 9, 8 + j * 18, 51 + i * 18, Slot.Section.INVENTORY));
             }
         }
 
         // Player Hotbar
         for (int i = 0; i < 9; ++i) {
-            this.addSlot(new Slot(playerInventory, i, 8 + i * 18, 109));
+            this.addSlot(new Slot(playerInventory, i, 8 + i * 18, 109, Slot.Section.HOTBAR));
         }
     }
 

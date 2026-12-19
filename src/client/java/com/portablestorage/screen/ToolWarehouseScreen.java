@@ -4,7 +4,7 @@ import com.portablestorage.PortableStorage;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.gui.GuiPipeline;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.player.Inventory;
@@ -19,12 +19,12 @@ public class ToolWarehouseScreen extends AbstractContainerScreen<ToolWarehouseSc
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    public void extractBackground(GuiGraphicsExtractor graphics) {
         this.extractTransparentBackground(graphics);
-        graphics.blit(RenderPipelines.GUI_TEXTURED, TEXTURE, this.leftPos, this.topPos, 0, 0, this.imageWidth,
+        graphics.blit(GuiPipeline.TEXTURED, TEXTURE, this.leftPos, this.topPos, 0, 0, this.imageWidth,
                 this.imageHeight, this.imageWidth, this.imageHeight);
         for (int col = 0; col < 9; col++) {
-            graphics.blit(RenderPipelines.GUI_TEXTURED, SLOT_TEXTURE, this.leftPos + 7 + col * 18, this.topPos + 19,
+            graphics.blit(GuiPipeline.TEXTURED, SLOT_TEXTURE, this.leftPos + 7 + col * 18, this.topPos + 19,
                     0, 0, 18, 18, 18, 18, 18, 18);
         }
     }

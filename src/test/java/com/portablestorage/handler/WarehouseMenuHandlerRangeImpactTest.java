@@ -19,9 +19,9 @@ class WarehouseMenuHandlerRangeImpactTest {
         Inventory playerInventory = new Inventory(null, null);
         Container insertedSlotContainer = new SimpleContainer(1);
         List<Slot> slots = List.of(
-                new Slot(playerInventory, 0, 0, 0),
-                new Slot(insertedSlotContainer, 0, 0, 0),
-                new Slot(playerInventory, 1, 0, 0));
+                new Slot(playerInventory, 0, 0, 0, Slot.Section.INVENTORY),
+                new Slot(insertedSlotContainer, 0, 0, 0, Slot.Section.CONTAINER),
+                new Slot(playerInventory, 1, 0, 0, Slot.Section.INVENTORY));
 
         assertArrayEquals(new int[] { 0, 3 }, WarehouseMenuHandler.findPlayerInventoryRange(slots));
         assertFalse(slots.get(1).container instanceof Inventory);

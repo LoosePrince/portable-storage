@@ -32,12 +32,12 @@ public class ToolWarehouseScreenHandler extends AbstractContainerMenu {
 
         for (int row = 0; row < 3; ++row) {
             for (int col = 0; col < 9; ++col) {
-                this.addSlot(new Slot(playerInventory, col + row * 9 + 9, 8 + col * 18, 51 + row * 18));
+                this.addSlot(new Slot(playerInventory, col + row * 9 + 9, 8 + col * 18, 51 + row * 18, Slot.Section.INVENTORY));
             }
         }
 
         for (int col = 0; col < 9; ++col) {
-            this.addSlot(new Slot(playerInventory, col, 8 + col * 18, 109));
+            this.addSlot(new Slot(playerInventory, col, 8 + col * 18, 109, Slot.Section.HOTBAR));
         }
     }
 
@@ -202,7 +202,7 @@ public class ToolWarehouseScreenHandler extends AbstractContainerMenu {
         private final Player player;
 
         private ToolSlot(Container container, int slot, int x, int y, PlayerWarehouse warehouse, Player player) {
-            super(container, slot, x, y);
+            super(container, slot, x, y, Slot.Section.CONTAINER);
             this.warehouse = warehouse;
             this.player = player;
         }
