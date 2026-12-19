@@ -3,7 +3,7 @@
 <p align="center">
   <img src="docs/img/icon.png" />
   <br>
-  <span style="font-size: 24px; font-weight: bold;">Portable Storage 2</span>
+  <span style="font-size: 24px; font-weight: bold;">Portable Storage 3</span>
 </p>
 
 <div align="center">
@@ -149,7 +149,7 @@
   - 1.21.11：2.x版本 √ 2.1.5版本后不再进行功能更新
   - 26.1：2.x版本 √ 2.2.1版本后不再进行功能更新
   - 26.2：2.x版本 √ 2.3.4版本后不再进行功能更新
-  - 26.3：持续开发中...
+  - 26.3：2.x版本 √ 3.x版本持续开发中...
 - **Fabric API**：兼容版本（推荐最新稳定版）
 
 ## 适配
