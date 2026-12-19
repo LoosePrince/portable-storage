@@ -21,7 +21,9 @@ loom {
         clientGametest {
             client()
             source sourceSets.clientGametest
-            programArgs '--width', '1024', '--height', '768'
+            programArgs '--width', (project.findProperty('clientTestWidth') ?: '1024').toString(),
+                    '--height', (project.findProperty('clientTestHeight') ?: '768').toString()
+            vmArg "-Dportablestorage.test.guiScale=${project.findProperty('clientTestGuiScale') ?: '2'}"
             runDir("build/warehouse-client-gametest-${project.minecraft_version}")
             vmArg '-Dfabric.client.gametest'
             vmArg '-Dfabric.client.gametest.modid=portablestorage_client_gametest'

@@ -76,6 +76,28 @@ class WindowModeContractTest extends MinecraftTest {
     }
 
     @Test
+    void frozenWindowUsesServerAmountsAndSurvivesWindowReplacement() {
+        PlayerWarehouse warehouse = newWarehouse();
+        warehouse.applyRemoteWindow(List.of(entry(Items.STONE, 1234, 1), entry(Items.DIRT, 7, 2)), 100, 3, 6);
+        warehouse.setFrozen(true);
+
+        assertTrue(warehouse.isFrozen());
+        assertEquals(1234, warehouse.getRealCount(0));
+        assertEquals(7, warehouse.visibleSlotCounts()[1]);
+        assertEquals(Long.MIN_VALUE, warehouse.visibleSlotCounts()[2]);
+        assertEquals(1, warehouse.getItem(0).getCount());
+
+        warehouse.applyRemoteWindow(List.of(entry(Items.STONE, 1170, 1), entry(Items.DIRT, 0, 2)), 100, 3, 6);
+        assertTrue(warehouse.isFrozen(), "incoming window must not release a held Ctrl key");
+        assertEquals(1170, warehouse.getRealCount(0));
+        assertEquals(1170, warehouse.visibleSlotCounts()[0]);
+        assertEquals(0, warehouse.visibleSlotCounts()[1]);
+        assertFalse(warehouse.getItem(1).isEmpty(), "depleted frozen entries retain their type icon");
+        warehouse.setFrozen(false);
+        assertFalse(warehouse.isFrozen());
+    }
+
+    @Test
     void nonWindowModeStillReportsItsOwnSize() {
         PlayerWarehouse warehouse = newWarehouse();
         assertFalse(warehouse.isWindowMode());

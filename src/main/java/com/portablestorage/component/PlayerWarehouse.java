@@ -240,12 +240,14 @@ public class PlayerWarehouse implements Container {
         return entries;
     }
     public boolean isFrozen() {
-        if (ledger != null) return staticView;
+        if (ledger != null || windowMode) return staticView;
         return frozenCache != null;
     }
 
     public void setFrozen(boolean frozen) {
-        if (ledger != null) { staticView = frozen; return; }
+        // Window mirrors have no full local inventory or frozen list to rebuild.
+        // Keep the key state independently of window replacement, just like the ledger view.
+        if (ledger != null || windowMode) { staticView = frozen; return; }
         if (frozen) {
             if (frozenCache == null) {
                 // 锁定当前排序后的列表快照
@@ -1887,7 +1889,7 @@ public class PlayerWarehouse implements Container {
             return 0;
 
         WarehouseEntry entry = entries.get(actualIndex);
-        if (isFrozen()) {
+        if (!windowMode && isFrozen()) {
             // 冻结模式：查询该物品在当前仓库组中的实时聚合数量
             return getLiveCount(entry.getItemStack());
         }
@@ -1906,7 +1908,9 @@ public class PlayerWarehouse implements Container {
         long[] counts = new long[visibleSlots];
         // 窗口模式下 entries 本身就是当前可见段，不再加滚动偏移。
         int base = toAbsoluteIndex(0);
-        boolean isFrozen = isFrozen();
+        // In window mode the server already supplies live amounts, including zero
+        // for frozen entries. Looking in local storage would incorrectly report zero.
+        boolean isFrozen = !windowMode && isFrozen();
         for (int i = 0; i < visibleSlots; i++) {
             int actual = base + i;
             if (actual < 0 || actual >= entries.size()) {

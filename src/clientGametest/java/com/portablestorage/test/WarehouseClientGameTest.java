@@ -123,7 +123,10 @@ public final class WarehouseClientGameTest implements FabricClientGameTest {
             // Take and return a stack through the actual mouse/network path.
             hoverFirstSlot(context);
             context.getInput().pressMouse(1);
-            context.waitFor(client -> client.player.containerMenu.getCarried().is(Items.DIAMOND));
+            // Carried-stack and warehouse-window updates are separate packets. Wait for
+            // both before the next click, which must use the updated window generation.
+            context.waitFor(client -> client.player.containerMenu.getCarried().is(Items.DIAMOND)
+                    && ClientWarehouseState.current().getRealCount(0) == 1170);
             world.getServer().waitFor(server -> server.getPlayerList().getPlayers().getFirst()
                     .containerMenu.getCarried().is(Items.DIAMOND));
             context.getInput().pressMouse(1);
@@ -152,21 +155,82 @@ public final class WarehouseClientGameTest implements FabricClientGameTest {
             context.takeScreenshot("warehouse-crafting-screen");
             context.getInput().pressKey(InputConstants.KEY_ESCAPE);
 
-            // Open a normal server-owned container to check injection symmetry and rendering.
+            // Open before the workbench state arrives: the overlay may become visible after
+            // slots were injected. A cached visibility flag leaves icons permanently inactive.
             world.getServer().runOnServer(server -> {
                 var player = server.getPlayerList().getPlayers().getFirst();
+                WarehouseService.get(player).setUpgrade(WorkbenchUpgrade.ID, ItemStack.EMPTY);
+                WarehouseService.commit(player, "client-smoke-remove-workbench");
+            });
+            context.waitFor(client -> ClientWarehouseState.current().getUpgrade(WorkbenchUpgrade.ID).isEmpty());
+            world.getServer().runOnServer(server -> {
+                var player = server.getPlayerList().getPlayers().getFirst();
+                var contents = new net.minecraft.world.SimpleContainer(27);
+                contents.setItem(0, new ItemStack(Items.EMERALD, 16));
                 player.openMenu(new net.minecraft.world.SimpleMenuProvider((id, inventory, viewer) ->
-                        net.minecraft.world.inventory.ChestMenu.threeRows(id, inventory),
+                        new net.minecraft.world.inventory.ChestMenu(net.minecraft.world.inventory.MenuType.GENERIC_9x3,
+                                id, inventory, contents, 3),
                         net.minecraft.network.chat.Component.literal("Client smoke chest")));
             });
             context.waitForScreen(net.minecraft.client.gui.screens.inventory.ContainerScreen.class);
+            context.runOnClient(client -> check(!firstWarehouseSlot(client).isActive(),
+                    "container without workbench must hide warehouse slots"));
+            world.getServer().runOnServer(server -> {
+                var player = server.getPlayerList().getPlayers().getFirst();
+                WarehouseService.get(player).setUpgrade(WorkbenchUpgrade.ID, new ItemStack(Items.CRAFTING_TABLE));
+                WarehouseService.commit(player, "client-smoke-late-workbench");
+            });
+            context.waitFor(client -> ((WarehouseScreen) ClientScreens.current(client))
+                    .portablestorage$getWarehouseWidget().shouldShow());
             context.waitTicks(5);
+            context.runOnClient(client -> {
+                check(firstWarehouseSlot(client).isActive(), "late workbench sync must activate warehouse icons");
+                check(firstWarehouseSlot(client).getItem().is(Items.DIAMOND), "warehouse icon stack missing");
+            });
+            world.getServer().runOnServer(server -> check(server.getPlayerList().getPlayers().getFirst()
+                    .containerMenu.slots.stream().anyMatch(slot -> slot.container instanceof
+                            com.portablestorage.component.PlayerWarehouse && slot.isActive() && slot.hasItem()),
+                    "late workbench sync must activate server warehouse slots"));
             assertSlotBounds(context);
             hoverFirstSlot(context);
             context.takeScreenshot("warehouse-chest");
             int clientSlots = context.computeOnClient(client -> client.player.containerMenu.slots.size());
             world.getServer().runOnServer(server -> check(server.getPlayerList().getPlayers().getFirst()
                     .containerMenu.slots.size() == clientSlots, "client/server slot count mismatch"));
+            // Icons becoming active must also restore the real mouse/network transfer path.
+            context.getInput().pressMouse(1);
+            // Carried-stack and warehouse-window updates are separate packets. Wait for
+            // both before the next click, which must use the updated window generation.
+            context.waitFor(client -> client.player.containerMenu.getCarried().is(Items.DIAMOND)
+                    && ClientWarehouseState.current().getRealCount(0) == 1170);
+            world.getServer().waitFor(server -> server.getPlayerList().getPlayers().getFirst()
+                    .containerMenu.getCarried().is(Items.DIAMOND));
+            context.getInput().pressMouse(1);
+            context.waitFor(client -> client.player.containerMenu.getCarried().isEmpty());
+            world.getServer().waitFor(server -> server.getPlayerList().getPlayers().getFirst()
+                    .containerMenu.getCarried().isEmpty());
+            world.getServer().runOnServer(server -> {
+                var player = server.getPlayerList().getPlayers().getFirst();
+                WarehouseService.get(player).setUpgrade(WorkbenchUpgrade.ID, ItemStack.EMPTY);
+                WarehouseService.commit(player, "client-smoke-hide-open-container");
+                check(player.containerMenu.slots.stream().noneMatch(slot ->
+                        (slot.container instanceof com.portablestorage.component.PlayerWarehouse
+                                || slot instanceof com.portablestorage.upgrade.UpgradeSlot) && slot.isActive()),
+                        "removed workbench must deactivate server warehouse slots");
+            });
+            context.waitFor(client -> !((WarehouseScreen) ClientScreens.current(client))
+                    .portablestorage$getWarehouseWidget().shouldShow());
+            context.runOnClient(client -> {
+                check(!firstWarehouseSlot(client).isActive(), "removed workbench must deactivate client slots");
+                check(firstWarehouseSlot(client).getItem().isEmpty(), "hidden slot must not expose item stack");
+                check(client.player.containerMenu.slots.size() == clientSlots, "visibility must not change slot count");
+            });
+            world.getServer().runOnServer(server -> {
+                var player = server.getPlayerList().getPlayers().getFirst();
+                WarehouseService.get(player).setUpgrade(WorkbenchUpgrade.ID, new ItemStack(Items.CRAFTING_TABLE));
+                WarehouseService.commit(player, "client-smoke-restore-workbench");
+            });
+            context.waitFor(client -> firstWarehouseSlot(client).isActive());
             context.getInput().pressKey(InputConstants.KEY_ESCAPE);
             context.runOnClient(client -> ModConfig.hideRecipeBook = false);
             context.getInput().pressKey(options -> options.keyInventory);
@@ -188,7 +252,247 @@ public final class WarehouseClientGameTest implements FabricClientGameTest {
                 context.takeScreenshot("warehouse-recipe-toggle-" + toggle);
             }
             context.getInput().pressKey(InputConstants.KEY_ESCAPE);
+
+            // Recipe-book containers have a different slot-widget construction path.
+            world.getServer().runOnServer(server -> {
+                var player = server.getPlayerList().getPlayers().getFirst();
+                player.openMenu(new net.minecraft.world.SimpleMenuProvider((id, inventory, viewer) ->
+                        new net.minecraft.world.inventory.FurnaceMenu(id, inventory),
+                        net.minecraft.network.chat.Component.literal("Client smoke furnace")));
+            });
+            context.waitForScreen(net.minecraft.client.gui.screens.inventory.FurnaceScreen.class);
+            context.waitTicks(5);
+            assertSlotBounds(context);
+            hoverFirstSlot(context);
+            context.runOnClient(client -> check(firstWarehouseSlot(client).getItem().is(Items.DIAMOND),
+                    "furnace warehouse icon stack missing"));
+            context.takeScreenshot("warehouse-furnace");
+            context.getInput().pressKey(InputConstants.KEY_ESCAPE);
+
+            context.runOnClient(client -> {
+                client.options.guiScale().set(Integer.getInteger("portablestorage.test.guiScale", 2));
+                client.resizeGui();
+            });
+            // Unlike the late-upgrade case, a normally opened container must work
+            // without a visibility-triggered screen rebuild. Exercise multiple icons.
+            world.getServer().waitFor(server -> {
+                var player = server.getPlayerList().getPlayers().getFirst();
+                var warehouse = WarehouseService.get(player);
+                for (var item : new net.minecraft.world.item.Item[] {Items.HOPPER, Items.BARREL, Items.CHEST}) {
+                    if (!warehouse.ledger().prepare(new ItemWarehouseKey(new ItemStack(item)))) return false;
+                }
+                for (var item : new net.minecraft.world.item.Item[] {Items.HOPPER, Items.BARREL, Items.CHEST}) {
+                    check(warehouse.insertItemToUnified(new ItemStack(item), 200, false) == 200, "multi-icon fixture");
+                }
+                warehouse.setVisibleRows(6);
+                WarehouseService.commit(player, "client-smoke-multiple-icons");
+                return true;
+            });
+            world.getServer().runOnServer(server -> {
+                var player = server.getPlayerList().getPlayers().getFirst();
+                player.openMenu(new net.minecraft.world.SimpleMenuProvider((id, inventory, viewer) ->
+                        new net.minecraft.world.inventory.ChestMenu(net.minecraft.world.inventory.MenuType.GENERIC_9x3,
+                                id, inventory, new net.minecraft.world.SimpleContainer(27), 3),
+                        net.minecraft.network.chat.Component.literal("Preinstalled workbench chest")));
+            });
+            context.waitForScreen(net.minecraft.client.gui.screens.inventory.ContainerScreen.class);
+            context.waitFor(client -> ClientWarehouseState.current().getSortedEntries().size() == 4);
+            context.waitTicks(5);
+            assertSlotBounds(context);
+            assertWarehouseIcons(context);
+            move(context, 20, 20);
+            context.takeScreenshot("warehouse-preinstalled-chest");
+            context.getInput().holdControl();
+            try {
+                context.waitFor(client -> ClientWarehouseState.current().isFrozen());
+                world.getServer().waitFor(server -> WarehouseService.get(
+                        server.getPlayerList().getPlayers().getFirst()).isFrozen());
+                context.waitTicks(5);
+                assertWarehouseIcons(context);
+                context.takeScreenshot("warehouse-frozen-chest");
+                context.runOnClient(client -> {
+                    var warehouse = ClientWarehouseState.current();
+                    var counts = warehouse.visibleSlotCounts();
+                    for (int i = 0; i < 4; i++) {
+                        check(counts[i] == warehouse.getSortedEntries().get(i).getCount(),
+                                "frozen window count must use synchronized amount, slot=" + i + ", count=" + counts[i]);
+                    }
+                });
+            } finally {
+                context.getInput().releaseControl();
+            }
+            context.waitFor(client -> !ClientWarehouseState.current().isFrozen());
+            context.getInput().pressKey(InputConstants.KEY_ESCAPE);
+
+            // Open an actual world container with real use input. Reuse block item
+            // types in the hotbar/upgrade/warehouse to exercise GUI item-atlas reuse.
+            var hopperPos = new java.util.concurrent.atomic.AtomicReference<net.minecraft.core.BlockPos>();
+            world.getServer().runOnServer(server -> {
+                var player = server.getPlayerList().getPlayers().getFirst();
+                var pos = player.blockPosition().offset(0, 1, 2);
+                hopperPos.set(pos);
+                player.level().setBlockAndUpdate(pos, net.minecraft.world.level.block.Blocks.HOPPER.defaultBlockState());
+                player.getInventory().setItem(0, new ItemStack(Items.HOPPER));
+                player.getInventory().setItem(2, new ItemStack(Items.BARREL));
+                player.getInventory().setItem(3, new ItemStack(Items.CHEST));
+                player.inventoryMenu.broadcastChanges();
+            });
+            context.waitFor(client -> client.level.getBlockState(hopperPos.get())
+                    .is(net.minecraft.world.level.block.Blocks.HOPPER));
+            context.getInput().lookAt(hopperPos.get());
+            context.waitTicks(3);
+            context.getInput().pressKey(options -> options.keyUse);
+            context.waitForScreen(net.minecraft.client.gui.screens.inventory.HopperScreen.class);
+            context.waitTicks(5);
+            assertSlotBounds(context);
+            assertWarehouseIcons(context);
+            move(context, 20, 20);
+            context.takeScreenshot("warehouse-world-hopper");
+            context.getInput().holdControl();
+            try {
+                context.waitFor(client -> ClientWarehouseState.current().isFrozen());
+                context.waitTicks(5);
+                assertWarehouseIcons(context);
+                context.takeScreenshot("warehouse-world-hopper-frozen");
+                hoverFirstSlot(context);
+                context.getInput().pressMouse(1);
+                context.waitFor(client -> client.player.containerMenu.getCarried().is(Items.DIAMOND)
+                        && ClientWarehouseState.current().getRealCount(0) == 1170);
+                context.runOnClient(client -> check(ClientWarehouseState.current().isFrozen(),
+                        "window received during withdrawal must retain frozen state"));
+                context.getInput().pressMouse(1);
+                context.waitFor(client -> client.player.containerMenu.getCarried().isEmpty()
+                        && ClientWarehouseState.current().getRealCount(0) == 1234);
+                world.getServer().runOnServer(server -> {
+                    var player = server.getPlayerList().getPlayers().getFirst();
+                    check(WarehouseService.get(player).extractItemFromUnified(new ItemStack(Items.HOPPER), 200, false)
+                            == 200, "frozen depletion fixture");
+                    WarehouseService.commit(player, "client-smoke-frozen-depletion");
+                });
+                context.waitFor(client -> ClientWarehouseState.current().getSortedEntries().stream()
+                        .anyMatch(entry -> entry.getItemStack().is(Items.HOPPER) && entry.getCount() == 0));
+                context.runOnClient(client -> {
+                    var warehouse = ClientWarehouseState.current();
+                    check(warehouse.isFrozen(), "depletion must preserve frozen mode");
+                    for (int i = 0; i < warehouse.getSortedEntries().size(); i++) {
+                        check(warehouse.getRealCount(i) == warehouse.getSortedEntries().get(i).getCount(),
+                                "frozen live amount must match latest server window");
+                    }
+                });
+                assertWarehouseIcons(context);
+                move(context, 20, 20);
+                context.takeScreenshot("warehouse-frozen-depleted-icon");
+            } finally {
+                context.getInput().releaseControl();
+            }
+            // Releasing Ctrl removes the depleted row asynchronously. Wait for that
+            // replacement before clicking again; the old generation must stay invalid.
+            context.waitFor(client -> !ClientWarehouseState.current().isFrozen()
+                    && ClientWarehouseState.current().getSortedEntries().size() == 3);
+            world.getServer().runOnServer(server -> server.getPlayerList().getPlayers().getFirst()
+                    .setGameMode(GameType.CREATIVE));
+            context.waitFor(client -> client.player.getAbilities().instabuild);
+            context.waitTicks(5);
+            move(context, 20, 20);
+            context.takeScreenshot("warehouse-creative-container");
+            context.runOnClient(client -> check(firstWarehouseSlot(client).isActive(),
+                    "creative world container displays warehouse background but disables every icon"));
+            assertWarehouseIcons(context);
+            hoverFirstSlot(context);
+            context.waitTicks(5);
+            context.takeScreenshot("warehouse-creative-tooltip");
+            context.getInput().holdControl();
+            try {
+                context.waitFor(client -> ClientWarehouseState.current().isFrozen());
+                world.getServer().waitFor(server -> WarehouseService.get(
+                        server.getPlayerList().getPlayers().getFirst()).isFrozen());
+                context.waitTicks(5);
+                context.getInput().pressMouse(1);
+                context.waitFor(client -> client.player.containerMenu.getCarried().is(Items.DIAMOND)
+                        && client.player.containerMenu.getCarried().getCount() == 64
+                        && ClientWarehouseState.current().getRealCount(0) == 1170);
+                context.getInput().pressMouse(1);
+                context.waitFor(client -> client.player.containerMenu.getCarried().isEmpty()
+                        && ClientWarehouseState.current().getRealCount(0) == 1234);
+                world.getServer().runOnServer(server -> {
+                    var player = server.getPlayerList().getPlayers().getFirst();
+                    check(player.containerMenu.getCarried().isEmpty(), "creative cursor restored on server");
+                    check(WarehouseService.get(player).getStoredItemAmount(new ItemStack(Items.DIAMOND)) == 1234,
+                            "creative round trip must preserve authoritative amount");
+                });
+                assertWarehouseIcons(context);
+                move(context, 20, 20);
+                context.takeScreenshot("warehouse-creative-frozen");
+            } finally {
+                context.getInput().releaseControl();
+            }
+            context.waitFor(client -> !ClientWarehouseState.current().isFrozen());
+            context.getInput().pressKey(InputConstants.KEY_ESCAPE);
+            context.getInput().pressKey(options -> options.keyInventory);
+            context.waitForScreen(net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen.class);
+            context.runOnClient(client -> {
+                var widget = ((WarehouseScreen) ClientScreens.current(client)).portablestorage$getWarehouseWidget();
+                check(widget == null || !widget.shouldShow(), "creative inventory must not show warehouse overlay");
+                for (var slot : client.player.inventoryMenu.slots) {
+                    if (slot.container instanceof com.portablestorage.component.PlayerWarehouse
+                            || slot instanceof com.portablestorage.upgrade.UpgradeSlot) {
+                        check(!slot.isActive() && slot.getItem().isEmpty(),
+                                "creative inventory must not expose hidden warehouse stacks");
+                    }
+                }
+            });
+            world.getServer().runOnServer(server -> {
+                var player = server.getPlayerList().getPlayers().getFirst();
+                for (var slot : player.inventoryMenu.slots) {
+                    if (slot.container instanceof com.portablestorage.component.PlayerWarehouse
+                            || slot instanceof com.portablestorage.upgrade.UpgradeSlot) {
+                        check(!slot.isActive() && slot.getItem().isEmpty(), "server creative inventory hidden slots");
+                    }
+                }
+            });
+            move(context, 20, 20);
+            context.takeScreenshot("warehouse-creative-inventory");
+            context.getInput().pressKey(InputConstants.KEY_ESCAPE);
+            context.getInput().lookAt(hopperPos.get());
+            context.getInput().pressKey(options -> options.keyUse);
+            context.waitForScreen(net.minecraft.client.gui.screens.inventory.HopperScreen.class);
+            context.waitTicks(5);
+            assertWarehouseIcons(context);
+            assertSlotBounds(context);
+            move(context, 20, 20);
+            context.takeScreenshot("warehouse-creative-reopened");
+            context.getInput().pressKey(InputConstants.KEY_ESCAPE);
         }
+    }
+
+    private static void assertWarehouseIcons(ClientGameTestContext context) {
+        context.runOnClient(client -> {
+            var screen = (AbstractContainerScreen<?>) ClientScreens.current(client);
+            var warehouse = ClientWarehouseState.current();
+            int installedUpgrades = 0;
+            for (var slot : screen.getMenu().slots) {
+                if (slot instanceof com.portablestorage.upgrade.UpgradeSlot upgrade) {
+                    if (upgrade.getVisualIndex() >= warehouse.getVisibleRows() || slot.container.getItem(slot.getContainerSlot()).isEmpty())
+                        continue;
+                    check(upgrade.getWarehouse() == warehouse, "upgrade and overlay warehouse mirror");
+                    check(slot.isActive() && !slot.getItem().isEmpty(), "installed upgrade icon must remain active");
+                    installedUpgrades++;
+                } else if (slot.container instanceof com.portablestorage.component.PlayerWarehouse) {
+                    check(slot.container == warehouse, "slot and overlay must share the same warehouse mirror");
+                    if (slot.getContainerSlot() >= warehouse.getSortedEntries().size()
+                            || slot.getContainerSlot() >= warehouse.getVisibleRows() * WarehouseConstants.SLOTS_PER_ROW) continue;
+                    check(slot.isActive(), "visible warehouse icon slot must remain active");
+                    check(!slot.getItem().isEmpty(), "active warehouse icon stack empty, slot=" + slot.index);
+                    check(slot.getItem().getCount() == 1, "warehouse template stack must retain count one");
+                } else {
+                    continue;
+                }
+                check(screen.children().stream().filter(SlotGroup.class::isInstance).map(SlotGroup.class::cast)
+                        .flatMap(group -> group.children().stream()).anyMatch(widget -> widget.slot() == slot),
+                        "active warehouse slot missing its render widget");
+            }
+            check(installedUpgrades > 0, "fixture must exercise an installed upgrade icon");
+        });
     }
 
     private static net.minecraft.world.inventory.Slot firstWarehouseSlot(Minecraft client) {

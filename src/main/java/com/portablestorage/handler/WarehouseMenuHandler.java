@@ -66,7 +66,11 @@ public class WarehouseMenuHandler {
         // 防止原版 moveItemStackTo（如 ChestMenu.quickMoveStack 以 slots.size() 为末界，会从尾部
         // 开始遍历到幻影槽位）的“堆叠合并”分支把玩家物品静默并入不可见的仓库槽位，
         // 造成物品从可见容器中凭空消失（实际上被写入了未渲染的仓库）。
-        boolean overlayVisible = isWarehouseOverlayVisible(menu, warehouse);
+        // Visibility depends on live upgrade state, not the state at menu creation.
+        // The client may receive it after constructing the menu, and upgrades can change
+        // while a container remains open. Keep the slot structure fixed on both sides.
+        // Creative inventory hides the overlay, but creative players opening world
+        // containers still see it and need active item/upgrade slots.
 
         AbstractContainerMenuAccessor accessor = (AbstractContainerMenuAccessor) menu;
 
@@ -91,10 +95,11 @@ public class WarehouseMenuHandler {
 
                 @Override
                 public boolean isActive() {
-                    if (player.getAbilities().instabuild || FakePlayerUtils.isFakePlayer(player)) {
+                    if ((player.getAbilities().instabuild && menu instanceof InventoryMenu)
+                            || FakePlayerUtils.isFakePlayer(player)) {
                         return false;
                     }
-                    return overlayVisible && super.isActive();
+                    return isWarehouseOverlayVisible(menu, warehouse) && super.isActive();
                 }
             });
         }
@@ -124,10 +129,11 @@ public class WarehouseMenuHandler {
 
                             @Override
                             public boolean isActive() {
-                                if (player.getAbilities().instabuild || FakePlayerUtils.isFakePlayer(player)) {
+                                if ((player.getAbilities().instabuild && menu instanceof InventoryMenu)
+                                        || FakePlayerUtils.isFakePlayer(player)) {
                                     return false;
                                 }
-                                return overlayVisible && !warehouse.isFolded() && warehouse.isEnabled()
+                                return isWarehouseOverlayVisible(menu, warehouse) && !warehouse.isFolded() && warehouse.isEnabled()
                                         && currentRow < warehouse.getVisibleRows();
                             }
                         });

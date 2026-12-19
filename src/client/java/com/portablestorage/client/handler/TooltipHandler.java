@@ -8,6 +8,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.portablestorage.client.gui.ClientScreens;
 import com.portablestorage.component.ModComponents;
 import com.portablestorage.component.PlayerWarehouse;
 import com.portablestorage.component.WarehouseEntry;
@@ -18,6 +19,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.inventory.Slot;
 
@@ -29,7 +31,7 @@ public class TooltipHandler {
         }
 
         var player = Minecraft.getInstance().player;
-        if (player == null || player.getAbilities().instabuild)
+        if (player == null || ClientScreens.current(Minecraft.getInstance()) instanceof CreativeModeInventoryScreen)
             return false;
 
         PlayerWarehouse wh = ModComponents.get(player).getWarehouse(player.getUUID());

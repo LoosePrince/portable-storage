@@ -45,8 +45,8 @@ jobs:
         id: check_version
         run: |
           # 获取当前版本和 Minecraft 版本
-          CURRENT_VERSION=$(grep "mod_version=" gradle.properties | cut -d'=' -f2)
-          MINECRAFT_VERSION=$(grep "minecraft_version=" gradle.properties | cut -d'=' -f2)
+          CURRENT_VERSION=$(grep "^mod_version=" gradle.properties | cut -d'=' -f2)
+          MINECRAFT_VERSION=$(grep "^minecraft_version=" gradle.properties | cut -d'=' -f2)
           echo "Current version: $CURRENT_VERSION"
           echo "Minecraft version: $MINECRAFT_VERSION"
           echo "minecraft_version=$MINECRAFT_VERSION" >> $GITHUB_OUTPUT
@@ -72,7 +72,7 @@ jobs:
             
             # 检查是否是版本文件变更
             if git diff HEAD~1 HEAD --name-only | grep -q "gradle.properties"; then
-              PREVIOUS_VERSION=$(git show HEAD~1:gradle.properties | grep "mod_version=" | cut -d'=' -f2)
+              PREVIOUS_VERSION=$(git show HEAD~1:gradle.properties | grep "^mod_version=" | cut -d'=' -f2)
               echo "Previous version: $PREVIOUS_VERSION"
               
               if [ "$CURRENT_VERSION" != "$PREVIOUS_VERSION" ]; then
